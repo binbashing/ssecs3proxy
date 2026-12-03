@@ -59,6 +59,22 @@ openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your 
 docker compose up --build                # local test against MinIO
 ```
 
+## Garage integration test
+
+The opt-in integration test starts a disposable single-node `dxflrs/garage` container and the
+proxy, then uses AWS CLI v2 to create a bucket and exercise put, head, list, get and delete through
+the proxy. The client does not send SSE-C headers; the test also verifies that the object is
+encrypted in Garage and can be read directly only when the test key is supplied.
+
+Requirements: Docker with Compose, `curl`, and permission to build/run containers.
+
+```sh
+sh tests/integration/run.sh
+```
+
+The script provisions a temporary Garage layout and credentials, builds the proxy image, and
+removes its containers and volumes when finished. CI runs this as a separate job.
+
 ## Kubernetes
 
 ```yaml
