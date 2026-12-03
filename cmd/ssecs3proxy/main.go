@@ -1,0 +1,76 @@
+// Command ssecs3proxy is an S3 reverse proxy that injects SSE-C headers.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/binbashing/ssecs3proxy/internal/config"
+	"github.com/binbashing/ssecs3proxy/internal/proxy"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("invalid configuration", "error", err.Error())
+		os.Exit(1)
+	}
+	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
+	var h slog.Handler = slog.NewJSONHandler(os.Stdout, opts)
+	if cfg.LogFormat == "text" {
+		h = slog.NewTextHandler(os.Stdout, opts)
+	}
+	log := slog.New(h)
+
+	p := proxy.New(cfg, log, nil)
+	ready := &proxy.Ready{}
+
+	admin := http.NewServeMux()
+	admin.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	admin.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Get() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	if cfg.EnableMetrics {
+		admin.Handle("/metrics", p.Metrics)
+	}
+
+	servers := []*http.Server{
+		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second},
+		{Addr: cfg.AdminAddr, Handler: admin, ReadHeaderTimeout: 10 * time.Second},
+	}
+	errc := make(chan error, len(servers))
+	for _, s := range servers {
+		go func() {
+			log.Info("listening", "addr", s.Addr)
+			errc <- s.ListenAndServe()
+		}()
+	}
+	ready.Set(true)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	select {
+	case <-ctx.Done():
+		log.Info("shutting down")
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Error("server failed", "error", err.Error())
+		}
+	}
+	ready.Set(false)
+	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		_ = s.Shutdown(sctx)
+	}
+}

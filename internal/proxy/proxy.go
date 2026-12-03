@@ -1,0 +1,217 @@
+// Package proxy implements the SSE-C injecting, re-signing S3 reverse proxy.
+package proxy
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/xml"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+
+	"github.com/binbashing/ssecs3proxy/internal/config"
+	"github.com/binbashing/ssecs3proxy/internal/s3op"
+	"github.com/binbashing/ssecs3proxy/internal/sigv4"
+)
+
+const (
+	hAlgo       = "X-Amz-Server-Side-Encryption-Customer-Algorithm"
+	hKey        = "X-Amz-Server-Side-Encryption-Customer-Key"
+	hKeyMD5     = "X-Amz-Server-Side-Encryption-Customer-Key-Md5"
+	hCopyAlgo   = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Algorithm"
+	hCopyKey    = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key"
+	hCopyKeyMD5 = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key-Md5"
+)
+
+var ssecHeaders = []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5}
+
+type ctxKey struct{}
+
+type reqInfo struct {
+	op       s3op.Operation
+	presign  bool
+	injected bool
+}
+
+// Proxy is the S3 handler.
+type Proxy struct {
+	cfg      *config.Config
+	log      *slog.Logger
+	verifier *sigv4.Verifier
+	signer   *v4.Signer
+	creds    aws.Credentials
+	rp       *httputil.ReverseProxy
+	Metrics  *Metrics
+}
+
+// New builds a Proxy. transport may be nil for a default transport.
+func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Proxy {
+	if transport == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DisableCompression = true
+		transport = t
+	}
+	p := &Proxy{
+		cfg: cfg, log: log,
+		verifier: &sigv4.Verifier{AccessKeyID: cfg.ProxyAccessKeyID, SecretAccessKey: cfg.ProxySecretAccessKey},
+		signer: v4.NewSigner(func(o *v4.SignerOptions) {
+			o.DisableURIPathEscaping = true
+		}),
+		creds:   aws.Credentials{AccessKeyID: cfg.UpstreamAccessKeyID, SecretAccessKey: cfg.UpstreamSecretAccessKey},
+		Metrics: NewMetrics(),
+	}
+	p.rp = &httputil.ReverseProxy{
+		Rewrite:       p.rewrite,
+		Transport:     transport,
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			p.log.Error("upstream error", "error", err.Error())
+			writeError(w, r, http.StatusBadGateway, "BadGateway", "upstream request failed")
+		},
+	}
+	return p
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(c int) {
+	if w.status == 0 {
+		w.status = c
+	}
+	w.ResponseWriter.WriteHeader(c)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ServeHTTP implements http.Handler.
+func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	w := &statusWriter{ResponseWriter: rw}
+	info := &reqInfo{}
+	p.handle(w, r, info)
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	dur := time.Since(start)
+	p.Metrics.observe(info.op.Name, w.status, info.injected, dur)
+	p.log.Info("request",
+		"operation", info.op.Name, "bucket", info.op.Bucket, "key", info.op.Key,
+		"status", w.status, "latency_ms", dur.Milliseconds(), "ssec_injected", info.injected)
+}
+
+func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
+	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
+	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
+
+	res, err := p.verifier.Verify(r)
+	if err != nil {
+		se := err.(*sigv4.Error)
+		status := http.StatusForbidden
+		if se.Code == sigv4.CodeNotImplemented {
+			status = http.StatusNotImplemented
+		}
+		writeError(w, r, status, se.Code, se.Message)
+		return
+	}
+	info.presign = res.Presigned
+
+	if info.op.InjectSSEC {
+		existing := false
+		for _, h := range ssecHeaders {
+			if r.Header.Get(h) != "" {
+				existing = true
+			}
+		}
+		switch {
+		case existing && p.cfg.ExistingSSECMode == config.ModeEnforce:
+			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+				"client-supplied SSE-C headers are not allowed")
+			return
+		case !existing:
+			info.injected = true
+		}
+	}
+	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, info)))
+}
+
+func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
+	info := pr.In.Context().Value(ctxKey{}).(*reqInfo)
+	out := pr.Out
+	ep := p.cfg.UpstreamEndpoint
+
+	// Strip client auth / signing headers; hop-by-hop already removed.
+	for _, h := range []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256", "X-Amz-Security-Token", "Date"} {
+		out.Header.Del(h)
+	}
+	if info.injected {
+		out.Header.Set(hAlgo, "AES256")
+		out.Header.Set(hKey, p.cfg.KeyBase64)
+		out.Header.Set(hKeyMD5, p.cfg.KeyMD5)
+		if info.op.InjectCopySource {
+			out.Header.Set(hCopyAlgo, "AES256")
+			out.Header.Set(hCopyKey, p.cfg.KeyBase64)
+			out.Header.Set(hCopyKeyMD5, p.cfg.KeyMD5)
+		}
+	}
+
+	path := info.op.Path()
+	q := pr.In.URL.Query()
+	if info.presign {
+		q = sigv4.StripPresign(q)
+	}
+	out.URL = &url.URL{
+		Scheme:   ep.Scheme,
+		Host:     ep.Host,
+		Path:     strings.TrimSuffix(ep.Path, "/") + path,
+		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + sigv4.EncodePath(path),
+		RawQuery: q.Encode(),
+	}
+	out.Host = ep.Host
+	out.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	out.Header.Del("Accept-Encoding")
+
+	if err := p.signer.SignHTTP(out.Context(), p.creds, out, "UNSIGNED-PAYLOAD", "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
+		p.log.Error("signing failed", "error", err.Error())
+	}
+}
+
+type s3Error struct {
+	XMLName   xml.Name `xml:"Error"`
+	Code      string
+	Message   string
+	Resource  string
+	RequestID string `xml:"RequestId"`
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(xml.Header))
+	_ = xml.NewEncoder(w).Encode(s3Error{Code: code, Message: msg, Resource: r.URL.Path, RequestID: hex.EncodeToString(id)})
+}
+
+// Ready is a toggleable readiness flag for the admin server.
+type Ready struct{ v atomic.Bool }
+
+func (r *Ready) Set(b bool) { r.v.Store(b) }
+func (r *Ready) Get() bool  { return r.v.Load() }

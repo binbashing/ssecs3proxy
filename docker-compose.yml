@@ -1,0 +1,24 @@
+# Local test: ssecs3proxy in front of MinIO (swap for GarageHQ as needed).
+# Key below is for local testing only: generate your own with `openssl rand -base64 32`.
+services:
+  minio:
+    image: minio/minio
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: upstreamkey
+      MINIO_ROOT_PASSWORD: upstreamsecret123
+      # SSE-C on MinIO requires TLS or this flag:
+      MINIO_API_SECURE_SSEC: "off"
+  ssecs3proxy:
+    build: .
+    depends_on: [minio]
+    ports: ["8080:8080", "9090:9090"]
+    environment:
+      SSECS3PROXY_KEY_BASE64: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+      SSECS3PROXY_PROXY_ACCESS_KEY_ID: proxykey
+      SSECS3PROXY_PROXY_SECRET_ACCESS_KEY: proxysecret
+      SSECS3PROXY_UPSTREAM_ENDPOINT: http://minio:9000
+      SSECS3PROXY_UPSTREAM_REGION: us-east-1
+      SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID: upstreamkey
+      SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY: upstreamsecret123
+      SSECS3PROXY_LOG_LEVEL: info

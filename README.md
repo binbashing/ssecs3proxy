@@ -1,1 +1,125 @@
 # ssecs3proxy
+
+A lightweight S3 reverse proxy that transparently adds **SSE-C** (server-side encryption with
+customer-provided keys) to requests from S3 clients that cannot do it themselves (e.g. Longhorn),
+in front of an S3-compatible backend such as GarageHQ or MinIO.
+
+```
+ S3 client (no SSE-C)        ssecs3proxy                         S3 backend
+┌──────────────────┐  SigV4  ┌──────────────────────────┐ SigV4 ┌─────────────┐
+│ Longhorn, etc.   │ ──────► │ 1. verify client SigV4   │ ────► │ GarageHQ /  │
+│ (proxy creds)    │         │ 2. classify S3 operation │ (up-  │ MinIO       │
+└──────────────────┘ ◄────── │ 3. inject SSE-C headers  │ stream│ (stores     │
+                      stream │ 4. re-sign, stream body  │ creds)│ ciphertext) │
+                             └──────────────────────────┘       └─────────────┘
+```
+
+Bodies are streamed (never buffered) and forwarded with `x-amz-content-sha256: UNSIGNED-PAYLOAD`;
+use TLS between proxy and backend where possible since the SSE-C key travels in request headers.
+
+## SSE-C injection rules
+
+Injected (`x-amz-server-side-encryption-customer-{algorithm,key,key-MD5}`; for copies also the
+`x-amz-copy-source-…` equivalents): `PutObject`, `GetObject`, `HeadObject`, `CopyObject`,
+`CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`.
+
+Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObjects(V2)`,
+`ListMultipartUploads`, `ListParts`, `DeleteObject(s)`, `CompleteMultipartUpload`,
+`AbortMultipartUpload`, and bucket/object subresources (`?acl`, `?tagging`, …).
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
+| `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Admin listener (`/healthz`, `/readyz`, `/metrics`) |
+| `SSECS3PROXY_KEY_BASE64` | – | Base64 of the 32-byte AES-256 key (one of this or `KEY_FILE`) |
+| `SSECS3PROXY_KEY_FILE` | – | File containing the base64 key (e.g. a mounted Secret) |
+| `SSECS3PROXY_PROXY_ACCESS_KEY_ID` | – | Access key clients must sign with |
+| `SSECS3PROXY_PROXY_SECRET_ACCESS_KEY` | – | Secret for the above |
+| `SSECS3PROXY_UPSTREAM_ENDPOINT` | – | Backend URL, e.g. `http://garage:3900` |
+| `SSECS3PROXY_UPSTREAM_REGION` | `us-east-1` | Region used to sign upstream requests |
+| `SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | – | Backend credentials |
+| `SSECS3PROXY_VIRTUAL_HOST_DOMAINS` | – | Comma-separated base domains enabling virtual-hosted-style (`bucket.domain`); path-style always works |
+| `SSECS3PROXY_EXISTING_SSEC_MODE` | `PASSTHROUGH` | Client already sends SSE-C headers: `PASSTHROUGH` leaves them untouched, `ENFORCE` rejects with 400 |
+| `SSECS3PROXY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `SSECS3PROXY_LOG_FORMAT` | `json` | `json` or `text` |
+| `SSECS3PROXY_ENABLE_METRICS` | `true` | Serve Prometheus `/metrics` on the admin port |
+
+The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
+are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
+
+Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
+(respond 501); clients should send `UNSIGNED-PAYLOAD` (over TLS) or a regular payload hash.
+
+## Run
+
+```sh
+openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your data
+docker compose up --build                # local test against MinIO
+```
+
+## Kubernetes
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ssecs3proxy}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: ssecs3proxy}}
+  template:
+    metadata: {labels: {app: ssecs3proxy}}
+    spec:
+      containers:
+        - name: ssecs3proxy
+          image: ghcr.io/binbashing/ssecs3proxy:latest
+          ports: [{name: s3, containerPort: 8080}, {name: admin, containerPort: 9090}]
+          env:
+            - {name: SSECS3PROXY_KEY_FILE, value: /keys/key.b64}
+            - {name: SSECS3PROXY_UPSTREAM_ENDPOINT, value: "http://garage.garage:3900"}
+            - {name: SSECS3PROXY_UPSTREAM_REGION, value: garage}
+          envFrom: [{secretRef: {name: ssecs3proxy-credentials}}]  # PROXY_* and UPSTREAM_* keys
+          volumeMounts: [{name: key, mountPath: /keys, readOnly: true}]
+          livenessProbe: {httpGet: {path: /healthz, port: admin}}
+          readinessProbe: {httpGet: {path: /readyz, port: admin}}
+      volumes:
+        - name: key
+          secret: {secretName: ssecs3proxy-key}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ssecs3proxy}
+spec:
+  selector: {app: ssecs3proxy}
+  ports: [{name: s3, port: 80, targetPort: s3}]
+```
+
+## Disaster recovery
+
+If the proxy is down, read objects straight from the backend with the same key and the backend's
+credentials:
+
+```sh
+KEY=$(cat key.b64 | base64 -d)   # raw 32-byte key; the CLI base64-encodes and MD5s it for you
+aws --endpoint-url http://garage:3900 s3api get-object \
+  --bucket my-bucket --key path/to/object \
+  --sse-customer-algorithm AES256 --sse-customer-key "$KEY" out.bin
+
+# or with s5cmd
+s5cmd --endpoint-url http://garage:3900 cp --sse-c AES256 --sse-c-key "$KEY" s3://my-bucket/path/to/object .
+```
+
+(`aws s3 cp` accepts `--sse-c AES256 --sse-c-key "$KEY"`.) Raw keys are binary: prefer
+`--sse-c-key fileb://key.bin` after `base64 -d key.b64 > key.bin`.
+
+## Development
+
+```sh
+go vet ./... && go test -race ./...
+```
+
+Layout: `cmd/ssecs3proxy` (entrypoint), `internal/config`, `internal/s3op` (operation
+classification), `internal/sigv4` (inbound verification), `internal/proxy` (reverse proxy).
+
+License: MIT.

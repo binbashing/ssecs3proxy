@@ -1,0 +1,228 @@
+package proxy
+
+import (
+	"context"
+	"encoding/base64"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+
+	"github.com/binbashing/ssecs3proxy/internal/config"
+	"github.com/binbashing/ssecs3proxy/internal/sigv4"
+)
+
+type captured struct {
+	method, path, query string
+	hdr                 http.Header
+	body                string
+	verifyErr           error
+}
+
+func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captured, *config.Config) {
+	t.Helper()
+	var mu sync.Mutex
+	got := &captured{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uv := &sigv4.Verifier{AccessKeyID: "UPK", SecretAccessKey: "UPS"}
+		_, err := uv.Verify(r)
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		*got = captured{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Clone(), string(b), err}
+		mu.Unlock()
+		w.Header().Set("ETag", `"abc"`)
+		w.Header().Set("Content-Type", "text/plain")
+		if strings.HasSuffix(r.URL.Path, "/missing") {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte("<Error><Code>NoSuchKey</Code></Error>"))
+			return
+		}
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(up.Close)
+	u, _ := url.Parse(up.URL)
+	key := make([]byte, 32)
+	cfg := &config.Config{
+		ProxyAccessKeyID: "PK", ProxySecretAccessKey: "PS",
+		UpstreamEndpoint: u, UpstreamRegion: "us-east-1",
+		UpstreamAccessKeyID: "UPK", UpstreamSecretAccessKey: "UPS",
+		KeyBase64: base64.StdEncoding.EncodeToString(key), KeyMD5: "md5val",
+		ExistingSSECMode: mode,
+	}
+	px := httptest.NewServer(New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
+	t.Cleanup(px.Close)
+	return px, got, cfg
+}
+
+func do(t *testing.T, base, method, target, body string, hdr map[string]string, c aws.Credentials) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, base+target, strings.NewReader(body))
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	s := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+	if err := s.SignHTTP(context.Background(), c, req, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+var good = aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "PS"}
+
+func TestInjection(t *testing.T) {
+	px, got, _ := setup(t, config.ModePassthrough)
+	copyH := map[string]string{"X-Amz-Copy-Source": "/b/src"}
+	tests := []struct {
+		name, method, target string
+		hdr                  map[string]string
+		inject, copySrc      bool
+	}{
+		{"put", "PUT", "/b/k", nil, true, false},
+		{"get", "GET", "/b/k", nil, true, false},
+		{"head", "HEAD", "/b/k", nil, true, false},
+		{"copy", "PUT", "/b/k", copyH, true, true},
+		{"create mpu", "POST", "/b/k?uploads", nil, true, false},
+		{"upload part", "PUT", "/b/k?partNumber=1&uploadId=u", nil, true, false},
+		{"upload part copy", "PUT", "/b/k?partNumber=1&uploadId=u", copyH, true, true},
+		{"list buckets", "GET", "/", nil, false, false},
+		{"head bucket", "HEAD", "/b", nil, false, false},
+		{"list objects v2", "GET", "/b?list-type=2&prefix=x", nil, false, false},
+		{"list uploads", "GET", "/b?uploads", nil, false, false},
+		{"list parts", "GET", "/b/k?uploadId=u", nil, false, false},
+		{"delete object", "DELETE", "/b/k", nil, false, false},
+		{"delete objects", "POST", "/b?delete", nil, false, false},
+		{"complete mpu", "POST", "/b/k?uploadId=u", nil, false, false},
+		{"abort mpu", "DELETE", "/b/k?uploadId=u", nil, false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(t, px.URL, tc.method, tc.target, "", tc.hdr, good)
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+			if got.verifyErr != nil {
+				t.Fatalf("upstream signature invalid: %v", got.verifyErr)
+			}
+			if got.hdr.Get("Authorization") == "" || !strings.Contains(got.hdr.Get("Authorization"), "UPK/") {
+				t.Fatal("not re-signed with upstream credentials")
+			}
+			if got.hdr.Get("X-Amz-Content-Sha256") != "UNSIGNED-PAYLOAD" {
+				t.Fatal("expected unsigned payload")
+			}
+			if (got.hdr.Get(hAlgo) == "AES256") != tc.inject ||
+				(got.hdr.Get(hKey) != "") != tc.inject || (got.hdr.Get(hKeyMD5) != "") != tc.inject {
+				t.Fatalf("injection mismatch, want %v: %v", tc.inject, got.hdr)
+			}
+			if (got.hdr.Get(hCopyAlgo) == "AES256") != tc.copySrc || (got.hdr.Get(hCopyKey) != "") != tc.copySrc {
+				t.Fatalf("copy-source injection mismatch, want %v", tc.copySrc)
+			}
+		})
+	}
+}
+
+func TestPutStreamsBodyAndPreservesResponse(t *testing.T) {
+	px, got, _ := setup(t, config.ModePassthrough)
+	resp := do(t, px.URL, "PUT", "/b/a%20b%2Bc", "payload", map[string]string{"Content-Type": "text/x"}, good)
+	if got.body != "payload" || got.hdr.Get("Content-Type") != "text/x" || got.path != "/b/a b+c" {
+		t.Fatalf("got %+v", got)
+	}
+	if resp.Header.Get("ETag") != `"abc"` {
+		t.Fatal("ETag lost")
+	}
+	if got.verifyErr != nil {
+		t.Fatal(got.verifyErr)
+	}
+}
+
+func TestUpstreamErrorPassthrough(t *testing.T) {
+	px, _, _ := setup(t, config.ModePassthrough)
+	resp := do(t, px.URL, "GET", "/b/missing", "", nil, good)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 404 || !strings.Contains(string(b), "NoSuchKey") {
+		t.Fatalf("got %d %s", resp.StatusCode, b)
+	}
+}
+
+func TestAuthRejected(t *testing.T) {
+	px, got, _ := setup(t, config.ModePassthrough)
+	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "wrong"})
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 403 || !strings.Contains(string(b), "SignatureDoesNotMatch") {
+		t.Fatalf("got %d %s", resp.StatusCode, b)
+	}
+	if got.method != "" {
+		t.Fatal("request reached upstream")
+	}
+	r, _ := http.Get(px.URL + "/b/k")
+	if r.StatusCode != 403 {
+		t.Fatalf("unsigned got %d", r.StatusCode)
+	}
+}
+
+func TestExistingSSECModes(t *testing.T) {
+	h := map[string]string{hAlgo: "AES256", hKey: "clientkey", hKeyMD5: "clientmd5"}
+	px, got, _ := setup(t, config.ModePassthrough)
+	if resp := do(t, px.URL, "GET", "/b/k", "", h, good); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got.hdr.Get(hKey) != "clientkey" {
+		t.Fatal("client key should pass through untouched")
+	}
+	px, got, _ = setup(t, config.ModeEnforce)
+	resp := do(t, px.URL, "GET", "/b/k", "", h, good)
+	if resp.StatusCode != 400 || got.method != "" {
+		t.Fatalf("expected rejection, got %d", resp.StatusCode)
+	}
+}
+
+func TestVirtualHostedAndPresigned(t *testing.T) {
+	px, got, cfg := setup(t, config.ModePassthrough)
+	cfg.VirtualHostDomains = []string{"s3.test"}
+	// virtual-hosted: bucket in Host header
+	req, _ := http.NewRequest("GET", px.URL+"/key", nil)
+	req.Host = "bkt.s3.test"
+	req.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	s := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+	if err := s.SignHTTP(context.Background(), good, req, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("vhost failed: %v %v", err, resp)
+	}
+	if got.path != "/bkt/key" || got.hdr.Get(hAlgo) != "AES256" {
+		t.Fatalf("got %+v", got)
+	}
+
+	// presigned
+	preq, _ := http.NewRequest("GET", px.URL+"/b/k?X-Amz-Expires=60", nil)
+	u, _, err := s.PresignHTTP(context.Background(), good, preq, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.Get(u)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("presigned failed: %v %v", err, resp)
+	}
+	if strings.Contains(got.query, "X-Amz-") && got.hdr.Get("Authorization") == "" {
+		t.Fatal("presign params leaked")
+	}
+	if got.verifyErr != nil {
+		t.Fatal(got.verifyErr)
+	}
+}
