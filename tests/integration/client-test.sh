@@ -40,8 +40,12 @@ aws --endpoint-url "$GARAGE_ENDPOINT" s3api get-object \
   --sse-customer-key fileb:///tmp/customer-key.bin "$direct_from_garage" >/dev/null
 cmp "$source" "$direct_from_garage"
 
-aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-object \
-  --bucket "$bucket" --key "$key" >/dev/null
+copy_key=roundtrip-copy.txt
+aws --endpoint-url "$PROXY_ENDPOINT" s3api copy-object \
+  --bucket "$bucket" --key "$copy_key" --copy-source "$bucket/$key" >/dev/null
+aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
+  --bucket "$bucket" --key "$copy_key" /tmp/ssecs3proxy-copy-through-proxy >/dev/null
+cmp "$source" /tmp/ssecs3proxy-copy-through-proxy
 
 mpu_key=multipart.bin
 mpu_source=/tmp/ssecs3proxy-mpu-source
@@ -56,6 +60,8 @@ e_tag1=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api upload-part \
 e_tag2=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api upload-part \
   --bucket "$bucket" --key "$mpu_key" --part-number 2 --upload-id "$mpu_upload_id" \
   --body /tmp/ssecs3proxy-mpu-part2 --query 'ETag' --output text)
+e_tag1=$(printf '%s' "$e_tag1" | tr -d '"')
+e_tag2=$(printf '%s' "$e_tag2" | tr -d '"')
 aws --endpoint-url "$PROXY_ENDPOINT" s3api list-parts \
   --bucket "$bucket" --key "$mpu_key" --upload-id "$mpu_upload_id" >/dev/null
 aws --endpoint-url "$PROXY_ENDPOINT" s3api complete-multipart-upload \
@@ -76,13 +82,6 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api list-multipart-uploads \
   --bucket "$bucket" >/dev/null
 aws --endpoint-url "$PROXY_ENDPOINT" s3api abort-multipart-upload \
   --bucket "$bucket" --key "$abort_key" --upload-id "$abort_upload_id" >/dev/null
-
-copy_key=roundtrip-copy.txt
-aws --endpoint-url "$PROXY_ENDPOINT" s3api copy-object \
-  --bucket "$bucket" --key "$copy_key" --copy-source "$bucket/$key" >/dev/null
-aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
-  --bucket "$bucket" --key "$copy_key" /tmp/ssecs3proxy-copy-through-proxy >/dev/null
-cmp "$source" /tmp/ssecs3proxy-copy-through-proxy
 
 spaced_key='dir with space/a+b (1).txt'
 printf '0123456789abcdefghij' > /tmp/ssecs3proxy-range-source

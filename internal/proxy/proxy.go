@@ -210,11 +210,12 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	for i, pair := range encoded {
 		rawQuery[i] = pair.key + "=" + pair.value
 	}
+	encodedPath := sigv4.EncodePath(path)
 	out.URL = &url.URL{
 		Scheme:   ep.Scheme,
 		Host:     ep.Host,
 		Path:     strings.TrimSuffix(ep.Path, "/") + path,
-		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + sigv4.EncodePath(path),
+		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + encodedPath,
 		RawQuery: strings.Join(rawQuery, "&"),
 	}
 	out.Host = ep.Host
@@ -224,6 +225,15 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	}
 	out.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	out.Header.Del("Accept-Encoding")
+
+	for name, values := range out.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
+			for i := range values {
+				values[i] = strings.Join(strings.Fields(values[i]), " ")
+			}
+			out.Header[name] = values
+		}
+	}
 
 	if err := p.signer.SignHTTP(out.Context(), p.creds, out, payloadHash, "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
 		p.log.Error("signing failed", "error", err.Error())

@@ -309,3 +309,17 @@ func TestCopySSECEnforceMode(t *testing.T) {
 		t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
 	}
 }
+
+func TestSpecialCharacterObjectPath(t *testing.T) {
+	px, got, _ := setup(t, config.ModePassthrough)
+	resp := do(t, px.URL, "PUT", "/b/dir%20with%20space/a%2Bb%20%281%29.txt", "payload", map[string]string{"x-amz-meta-note": "hello  world"}, good)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got.verifyErr != nil {
+		t.Fatalf("upstream signature invalid: %v", got.verifyErr)
+	}
+	if got.path != "/b/dir with space/a+b (1).txt" {
+		t.Fatalf("unexpected upstream path: %q", got.path)
+	}
+}
