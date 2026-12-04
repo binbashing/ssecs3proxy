@@ -21,6 +21,7 @@ go test ./...
 Native integration suite:
 
 ```sh
+cd tests/integration
 go test -v -race -tags=integration ./...
 ```
 

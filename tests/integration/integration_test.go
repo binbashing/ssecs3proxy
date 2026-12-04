@@ -17,6 +17,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 	testcontainers "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -45,17 +47,39 @@ const (
 var (
 	garageContainer *testcontainers.DockerContainer
 	proxyServer     *httptest.Server
+	adminServer     *httptest.Server
 	proxyClient     *s3.Client
 	garageDirect    *s3.Client
 	customerKey     []byte
+	proxyLogs       bytes.Buffer
+	proxyLogsMu     sync.Mutex
+	logOutput       synchronizedBuffer
 )
+
+type synchronizedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *synchronizedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *synchronizedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	customerKey, _ = base64.StdEncoding.DecodeString(customerKeyBase64)
 	customerMD5 := md5.Sum(customerKey)
 
-	garageContainer, _ = testcontainers.Run(ctx, garageImage,
+	var garageErr error
+	garageContainer, garageErr = testcontainers.Run(ctx, garageImage,
 		testcontainers.WithExposedPorts("3900/tcp", "3901/tcp", "3903/tcp"),
 		testcontainers.WithEnv(map[string]string{}),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
@@ -65,8 +89,11 @@ func TestMain(m *testing.M) {
 		}),
 		testcontainers.WithWaitStrategy(wait.ForListeningPort("3900/tcp").WithStartupTimeout(60*time.Second)),
 	)
-	if garageContainer == nil {
-		panic("failed to start Garage container")
+	if garageErr != nil {
+		if garageContainer != nil {
+			_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
+		}
+		panic(fmt.Errorf("start Garage container: %w", garageErr))
 	}
 
 	if err := initializeGarage(ctx, garageContainer); err != nil {
@@ -101,23 +128,43 @@ func TestMain(m *testing.M) {
 		ExistingSSECMode:        config.ModePassthrough,
 		EnableMetrics:           true,
 	}
-	px := proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", px.Metrics)
-	mux.Handle("/", px)
-	proxyServer = httptest.NewServer(mux)
+	px := proxy.New(cfg, slog.New(slog.NewTextHandler(&logOutput, nil)), nil)
+	proxyMux := http.NewServeMux()
+	proxyMux.Handle("/", px)
+	proxyServer = httptest.NewServer(proxyMux)
+
+	adminMux := http.NewServeMux()
+	adminMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	adminMux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	adminMux.Handle("/metrics", px.Metrics)
+	adminServer = httptest.NewServer(adminMux)
 
 	proxyClient = newS3Client(proxyServer.URL, proxyAccessKey, proxySecretKey, garageRegion)
 	garageDirect = newS3Client(garageEndpoint, garageAccessKey, garageSecretKey, garageRegion)
 
 	code := m.Run()
+	logs := logOutput.String()
+	if strings.Contains(logs, customerKeyBase64) || strings.Contains(logs, garageSecretKey) || strings.Contains(logs, proxySecretKey) {
+		fmt.Fprintln(os.Stderr, "proxy logs exposed an integration secret")
+		code = 1
+	}
+	adminServer.Close()
 	proxyServer.Close()
 	_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
 	os.Exit(code)
 }
 
 func initializeGarage(ctx context.Context, ctr *testcontainers.DockerContainer) error {
-	status, statusReader, err := ctr.Exec(ctx, []string{"/garage", "status"})
+	var status int
+	var statusReader io.Reader
+	var err error
+	for attempt := 0; attempt < 30; attempt++ {
+		status, statusReader, err = ctr.Exec(ctx, []string{"/garage", "status"})
+		if err == nil && status == 0 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	if err != nil {
 		return err
 	}
@@ -133,8 +180,6 @@ func initializeGarage(ctx context.Context, ctr *testcontainers.DockerContainer) 
 		{"/garage", "layout", "assign", "-z", "dc1", "-c", "1G", match[1]},
 		{"/garage", "layout", "apply", "--version", "1"},
 		{"/garage", "key", "import", "--yes", "-n", "ssecs3proxy", garageAccessKey, garageSecretKey},
-		{"/garage", "bucket", "create", "integration-bucket"},
-		{"/garage", "bucket", "allow", "--read", "--write", "--owner", "integration-bucket", "--key", garageAccessKey},
 	}
 	for _, command := range commands {
 		status, reader, execErr := ctr.Exec(ctx, command)
@@ -187,9 +232,6 @@ func createBucket(t *testing.T) string {
 	status, _, execErr = garageContainer.Exec(ctx, []string{"/garage", "bucket", "allow", "--read", "--write", "--owner", bucket, "--key", garageAccessKey})
 	require.NoError(t, execErr)
 	require.Equal(t, 0, status)
-	t.Cleanup(func() {
-		_, _, _ = garageContainer.Exec(context.Background(), []string{"/garage", "bucket", "delete", bucket})
-	})
 	return bucket
 }
 
@@ -284,6 +326,7 @@ func TestRangeSpecialPrefixAndMetadata(t *testing.T) {
 	head, err := proxyClient.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	require.NoError(t, err)
 	require.Contains(t, head.Metadata, "note")
+	require.Equal(t, "hello world", head.Metadata["note"])
 
 	list, err := proxyClient.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String("dir with space/")})
 	require.NoError(t, err)
@@ -299,6 +342,8 @@ func TestBadAuthAndPresignedURL(t *testing.T) {
 	badClient := newS3Client(proxyServer.URL, proxyAccessKey, "wrong-secret", garageRegion)
 	_, err := badClient.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("presigned.txt")})
 	require.Error(t, err)
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
 
 	presigner := s3.NewPresignClient(proxyClient)
 	pre, err := presigner.PresignGetObject(context.Background(), &s3.GetObjectInput{
@@ -311,6 +356,7 @@ func TestBadAuthAndPresignedURL(t *testing.T) {
 	presignedBody, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, body, presignedBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
 func httpGet(rawURL string) (*http.Response, error) {
@@ -344,6 +390,7 @@ func TestMultipartLifecycle(t *testing.T) {
 	want := append(append([]byte{}, part1...), part2...)
 	require.Equal(t, want, getBytes(t, bucket, "multipart.bin"))
 	require.Error(t, directGetWithoutKey(t, bucket, "multipart.bin"))
+	require.Equal(t, want, directGetWithKey(t, bucket, "multipart.bin"))
 }
 
 func TestMultipartAbort(t *testing.T) {
@@ -378,6 +425,10 @@ func TestUploadPartCopy(t *testing.T) {
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{PartNumber: aws.Int32(1), ETag: etag}}},
 	})
 	require.NoError(t, err)
+	partCopyBody := bytes.Repeat([]byte{'B'}, 5*1024*1024)
+	require.Equal(t, partCopyBody, getBytes(t, bucket, "part-copy.bin"))
+	require.Error(t, directGetWithoutKey(t, bucket, "part-copy.bin"))
+	require.Equal(t, partCopyBody, directGetWithKey(t, bucket, "part-copy.bin"))
 }
 
 func TestPassthroughSSEC(t *testing.T) {
@@ -401,6 +452,12 @@ func TestPassthroughSSEC(t *testing.T) {
 	got, err := io.ReadAll(out.Body)
 	require.NoError(t, err)
 	require.Equal(t, body, got)
+
+	_, err = proxyClient.GetObject(context.Background(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("passthrough.txt"),
+	})
+	require.Error(t, err)
+	require.Error(t, directGetWithoutKey(t, bucket, "passthrough.txt"))
 }
 
 func TestBatchDeleteSingleDeleteAndMetrics(t *testing.T) {
@@ -420,7 +477,10 @@ func TestBatchDeleteSingleDeleteAndMetrics(t *testing.T) {
 	_, err = proxyClient.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String("single.txt")})
 	require.NoError(t, err)
 
-	resp, err := httpGet(proxyServer.URL + "/metrics")
+	_, err = proxyClient.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("single.txt")})
+	require.Error(t, err)
+
+	resp, err := httpGet(adminServer.URL + "/metrics")
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
@@ -433,4 +493,42 @@ func TestBatchDeleteSingleDeleteAndMetrics(t *testing.T) {
 func mustMD5(key []byte) []byte {
 	sum := md5.Sum(key)
 	return sum[:]
+}
+
+func TestExistingSSECEnforce(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	customerMD5 := md5.Sum(customerKey)
+	cfg := &config.Config{
+		ProxyAccessKeyID: proxyAccessKey, ProxySecretAccessKey: proxySecretKey,
+		UpstreamEndpoint: mustURL(t, garageEndpointForTest()), UpstreamRegion: garageRegion,
+		UpstreamAccessKeyID: garageAccessKey, UpstreamSecretAccessKey: garageSecretKey,
+		Key: customerKey, KeyBase64: customerKeyBase64,
+		KeyMD5:           base64.StdEncoding.EncodeToString(customerMD5[:]),
+		ExistingSSECMode: config.ModeEnforce,
+	}
+	enforceServer := httptest.NewServer(proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
+	defer enforceServer.Close()
+	enforceClient := newS3Client(enforceServer.URL, proxyAccessKey, proxySecretKey, garageRegion)
+	_, err := enforceClient.PutObject(context.Background(), &s3.PutObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("enforce.txt"), Body: bytes.NewReader([]byte("blocked")),
+		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(customerKeyBase64),
+		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(customerMD5[:])),
+	})
+	require.Error(t, err)
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Contains(t, apiErr.Error(), "InvalidRequest")
+}
+
+func garageEndpointForTest() string {
+	host, _ := garageContainer.Host(context.Background())
+	port, _ := garageContainer.MappedPort(context.Background(), "3900/tcp")
+	return "http://" + host + ":" + port.Port()
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	u, err := url.Parse(raw)
+	require.NoError(t, err)
+	return u
 }
