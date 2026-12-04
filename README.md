@@ -49,6 +49,14 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
 are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
 
+Container images are published to Docker Hub on merges to `main`:
+
+```sh
+docker pull binbashing/ssecs3proxy:latest
+```
+
+Immutable images are also published with the merge commit SHA as the tag.
+
 Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
 (respond 501); clients should send `UNSIGNED-PAYLOAD` (over TLS) or a regular payload hash.
 
@@ -89,7 +97,7 @@ spec:
     spec:
       containers:
         - name: ssecs3proxy
-          image: ghcr.io/binbashing/ssecs3proxy:latest
+          image: binbashing/ssecs3proxy:latest
           ports: [{name: s3, containerPort: 8080}, {name: admin, containerPort: 9090}]
           env:
             - {name: SSECS3PROXY_KEY_FILE, value: /keys/key.b64}
