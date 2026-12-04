@@ -31,11 +31,13 @@ if AWS_ACCESS_KEY_ID="$UPSTREAM_ACCESS_KEY_ID" \
   exit 1
 fi
 
+printf '%s' "$CUSTOMER_KEY_BASE64" | base64 --decode > /tmp/customer-key.bin
+
 AWS_ACCESS_KEY_ID="$UPSTREAM_ACCESS_KEY_ID" \
 AWS_SECRET_ACCESS_KEY="$UPSTREAM_SECRET_ACCESS_KEY" \
 aws --endpoint-url "$GARAGE_ENDPOINT" s3api get-object \
   --bucket "$bucket" --key "$key" --sse-customer-algorithm AES256 \
-  --sse-customer-key "$CUSTOMER_KEY" "$direct_from_garage" >/dev/null
+  --sse-customer-key fileb:///tmp/customer-key.bin "$direct_from_garage" >/dev/null
 cmp "$source" "$direct_from_garage"
 
 aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-object \
