@@ -56,8 +56,9 @@ docker pull binbashing/ssecs3proxy:latest
 ```
 
 Immutable images are also published with the merge commit SHA as the tag. Pushing a Git tag also
-publishes the exact tag name to Docker Hub, for example `git tag v1.0.0 && git push origin v1.0.0`
-creates `binbashing/ssecs3proxy:v1.0.0`.
+publishes the exact tag name and updates `latest` on Docker Hub. For example,
+`git tag v1.0.0 && git push origin v1.0.0` creates `binbashing/ssecs3proxy:v1.0.0` and updates
+`binbashing/ssecs3proxy:latest`.
 
 Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
 (respond 501); clients should send `UNSIGNED-PAYLOAD` (over TLS) or a regular payload hash.

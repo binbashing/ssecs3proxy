@@ -74,6 +74,7 @@ jobs:
           file: Dockerfile
           push: true
           tags: |
+            binbashing/ssecs3proxy:latest
             binbashing/ssecs3proxy:${{ github.ref_name }}
             binbashing/ssecs3proxy:${{ github.sha }}
           platforms: linux/amd64,linux/arm64
