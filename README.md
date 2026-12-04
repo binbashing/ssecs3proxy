@@ -83,32 +83,27 @@ openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your 
 docker compose up --build                # local test against MinIO
 ```
 
-## Garage integration test
+## Garage integration tests
 
-The opt-in integration test starts a disposable single-node `dxflrs/garage` container and the
-proxy, then uses AWS CLI v2 against live S3 operations. It covers single-part PUT/GET/HEAD/list,
-CopyObject, multipart create/upload/list/complete/abort, UploadPartCopy, range reads, custom
-metadata, nested and special-character keys, presigned URLs, bad credentials, PASSTHROUGH SSE-C,
-batch and single-object deletion, `/readyz`, `/metrics`, and direct key-required reads from Garage.
+The opt-in integration suite uses Testcontainers and `aws-sdk-go-v2` to start a disposable
+`dxflrs/garage:v2.6.0` container and run the Go proxy in-process. Tests run in parallel against
+unique buckets and cover PUT/HEAD/GET/list, CopyObject, multipart operations, UploadPartCopy,
+range and metadata requests, special-character keys, presigned URLs, bad credentials, PASSTHROUGH
+SSE-C, batch/single deletes, and direct Garage encryption checks.
 
-The test has two documented phases:
-
-- `tests/integration/run.sh` provisions Garage, builds and starts the proxy, waits for `/readyz`,
-  runs the client container, checks proxy logs for test secrets, and removes all containers and volumes.
-- `tests/integration/client-test.sh` performs the AWS CLI assertions and expects its environment to
-  contain the proxy endpoint, Garage endpoint, upstream credentials, and base64 customer key.
-
-See [`tests/integration/README.md`](tests/integration/README.md) for prerequisites, coverage, environment
-variables, debugging, and cleanup behavior.
-
-Requirements: Docker with Compose, `curl`, and permission to build/run containers.
+Requirements: Docker and Go.
 
 ```sh
-sh tests/integration/run.sh
+go test -v -race -tags=integration ./...
 ```
 
-The script provisions a temporary Garage layout and credentials, builds the proxy image, and
-removes its containers and volumes when finished. CI runs this as a separate job.
+Unit tests remain the default:
+
+```sh
+go test ./...
+```
+
+See [`tests/integration/README.md`](tests/integration/README.md) for harness details and coverage.
 
 ## Kubernetes
 

@@ -1,0 +1,436 @@
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/require"
+	testcontainers "github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/binbashing/ssecs3proxy/internal/config"
+	"github.com/binbashing/ssecs3proxy/internal/proxy"
+)
+
+const (
+	garageImage       = "dxflrs/garage:v2.6.0"
+	garageRegion      = "garage"
+	proxyAccessKey    = "proxyaccesskey"
+	proxySecretKey    = "proxysecret"
+	garageAccessKey   = "GK0123456789abcdef01234567"
+	garageSecretKey   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	customerKeyBase64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+)
+
+var (
+	garageContainer *testcontainers.DockerContainer
+	proxyServer     *httptest.Server
+	proxyClient     *s3.Client
+	garageDirect    *s3.Client
+	customerKey     []byte
+)
+
+func TestMain(m *testing.M) {
+	ctx := context.Background()
+	customerKey, _ = base64.StdEncoding.DecodeString(customerKeyBase64)
+	customerMD5 := md5.Sum(customerKey)
+
+	garageContainer, _ = testcontainers.Run(ctx, garageImage,
+		testcontainers.WithExposedPorts("3900/tcp", "3901/tcp", "3903/tcp"),
+		testcontainers.WithEnv(map[string]string{}),
+		testcontainers.WithFiles(testcontainers.ContainerFile{
+			HostFilePath:      "garage-test.toml",
+			ContainerFilePath: "/etc/garage.toml",
+			FileMode:          0o644,
+		}),
+		testcontainers.WithWaitStrategy(wait.ForListeningPort("3900/tcp").WithStartupTimeout(60*time.Second)),
+	)
+	if garageContainer == nil {
+		panic("failed to start Garage container")
+	}
+
+	if err := initializeGarage(ctx, garageContainer); err != nil {
+		_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
+		panic(err)
+	}
+
+	host, err := garageContainer.Host(ctx)
+	if err != nil {
+		panic(err)
+	}
+	port, err := garageContainer.MappedPort(ctx, "3900/tcp")
+	if err != nil {
+		panic(err)
+	}
+	garageEndpoint := "http://" + host + ":" + port.Port()
+	garageURL, err := url.Parse(garageEndpoint)
+	if err != nil {
+		panic(err)
+	}
+
+	cfg := &config.Config{
+		ProxyAccessKeyID:        proxyAccessKey,
+		ProxySecretAccessKey:    proxySecretKey,
+		UpstreamEndpoint:        garageURL,
+		UpstreamRegion:          garageRegion,
+		UpstreamAccessKeyID:     garageAccessKey,
+		UpstreamSecretAccessKey: garageSecretKey,
+		Key:                     customerKey,
+		KeyBase64:               customerKeyBase64,
+		KeyMD5:                  base64.StdEncoding.EncodeToString(customerMD5[:]),
+		ExistingSSECMode:        config.ModePassthrough,
+		EnableMetrics:           true,
+	}
+	px := proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", px.Metrics)
+	mux.Handle("/", px)
+	proxyServer = httptest.NewServer(mux)
+
+	proxyClient = newS3Client(proxyServer.URL, proxyAccessKey, proxySecretKey, garageRegion)
+	garageDirect = newS3Client(garageEndpoint, garageAccessKey, garageSecretKey, garageRegion)
+
+	code := m.Run()
+	proxyServer.Close()
+	_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
+	os.Exit(code)
+}
+
+func initializeGarage(ctx context.Context, ctr *testcontainers.DockerContainer) error {
+	status, statusReader, err := ctr.Exec(ctx, []string{"/garage", "status"})
+	if err != nil {
+		return err
+	}
+	if status != 0 {
+		return fmt.Errorf("garage status failed")
+	}
+	statusBody, _ := io.ReadAll(statusReader)
+	match := regexp.MustCompile(`(?m)^([0-9a-f]{16})\s`).FindStringSubmatch(string(statusBody))
+	if len(match) != 2 {
+		return fmt.Errorf("could not find Garage node ID in status: %s", statusBody)
+	}
+	commands := [][]string{
+		{"/garage", "layout", "assign", "-z", "dc1", "-c", "1G", match[1]},
+		{"/garage", "layout", "apply", "--version", "1"},
+		{"/garage", "key", "import", "--yes", "-n", "ssecs3proxy", garageAccessKey, garageSecretKey},
+		{"/garage", "bucket", "create", "integration-bucket"},
+		{"/garage", "bucket", "allow", "--read", "--write", "--owner", "integration-bucket", "--key", garageAccessKey},
+	}
+	for _, command := range commands {
+		status, reader, execErr := ctr.Exec(ctx, command)
+		if execErr != nil {
+			return execErr
+		}
+		if status != 0 {
+			body, _ := io.ReadAll(reader)
+			return fmt.Errorf("garage command %v failed: %s", command, body)
+		}
+	}
+	return nil
+}
+
+func newS3Client(endpoint, accessKey, secretKey, region string) *s3.Client {
+	creds := credentials.NewStaticCredentialsProvider(accessKey, secretKey, "")
+	return s3.New(s3.Options{
+		BaseEndpoint:               aws.String(endpoint),
+		Region:                     region,
+		Credentials:                aws.NewCredentialsCache(creds),
+		UsePathStyle:               true,
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+}
+
+func bucketFor(t *testing.T) string {
+	name := strings.ToLower(t.Name())
+	name = regexp.MustCompile(`[^a-z0-9.-]+`).ReplaceAllString(name, "-")
+	name = strings.Trim(name, "-.")
+	if len(name) > 50 {
+		name = name[:50]
+	}
+	return name + "-" + fmt.Sprintf("%x", randomBytes(4))
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+func createBucket(t *testing.T) string {
+	t.Helper()
+	bucket := bucketFor(t)
+	ctx := context.Background()
+	status, _, execErr := garageContainer.Exec(ctx, []string{"/garage", "bucket", "create", bucket})
+	require.NoError(t, execErr)
+	require.Equal(t, 0, status)
+	status, _, execErr = garageContainer.Exec(ctx, []string{"/garage", "bucket", "allow", "--read", "--write", "--owner", bucket, "--key", garageAccessKey})
+	require.NoError(t, execErr)
+	require.Equal(t, 0, status)
+	t.Cleanup(func() {
+		_, _, _ = garageContainer.Exec(context.Background(), []string{"/garage", "bucket", "delete", bucket})
+	})
+	return bucket
+}
+
+func putBytes(t *testing.T, bucket, key string, body []byte) {
+	_, err := proxyClient.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+}
+
+func getBytes(t *testing.T, bucket, key string) []byte {
+	out, err := proxyClient.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	require.NoError(t, err)
+	defer out.Body.Close()
+	b, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	return b
+}
+
+func directGetWithoutKey(t *testing.T, bucket, key string) error {
+	out, err := garageDirect.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if out != nil && out.Body != nil {
+		_ = out.Body.Close()
+	}
+	return err
+}
+
+func directGetWithKey(t *testing.T, bucket, key string) []byte {
+	customerMD5 := md5.Sum(customerKey)
+	out, err := garageDirect.GetObject(context.Background(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(key),
+		SSECustomerAlgorithm: aws.String("AES256"),
+		SSECustomerKey:       aws.String(customerKeyBase64),
+		SSECustomerKeyMD5:    aws.String(base64.StdEncoding.EncodeToString(customerMD5[:])),
+	})
+	require.NoError(t, err)
+	defer out.Body.Close()
+	b, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	return b
+}
+
+func TestPutHeadGetListAndEncryption(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bucket := createBucket(t)
+	body := []byte("SSE-C integration round trip")
+	putBytes(t, bucket, "roundtrip.txt", body)
+
+	_, err := proxyClient.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("roundtrip.txt")})
+	require.NoError(t, err)
+	require.Equal(t, body, getBytes(t, bucket, "roundtrip.txt"))
+
+	list, err := proxyClient.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+	require.NoError(t, err)
+	require.Len(t, list.Contents, 1)
+	require.Error(t, directGetWithoutKey(t, bucket, "roundtrip.txt"))
+	require.Equal(t, body, directGetWithKey(t, bucket, "roundtrip.txt"))
+}
+
+func TestCopyObject(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	body := []byte("copy payload")
+	putBytes(t, bucket, "source.txt", body)
+	_, err := proxyClient.CopyObject(context.Background(), &s3.CopyObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("copy.txt"), CopySource: aws.String(bucket + "/source.txt"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, body, getBytes(t, bucket, "copy.txt"))
+	require.Error(t, directGetWithoutKey(t, bucket, "copy.txt"))
+	require.Equal(t, body, directGetWithKey(t, bucket, "copy.txt"))
+}
+
+func TestRangeSpecialPrefixAndMetadata(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	key := "dir with space/a+b (1).txt"
+	body := []byte("0123456789abcdefghij")
+	_, err := proxyClient.PutObject(context.Background(), &s3.PutObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(key), Body: bytes.NewReader(body), Metadata: map[string]string{"note": "hello  world"},
+	})
+	require.NoError(t, err)
+
+	out, err := proxyClient.GetObject(context.Background(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(key), Range: aws.String("bytes=0-9"),
+	})
+	require.NoError(t, err)
+	defer out.Body.Close()
+	rangeBody, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	require.Equal(t, []byte("0123456789"), rangeBody)
+
+	head, err := proxyClient.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	require.NoError(t, err)
+	require.Contains(t, head.Metadata, "note")
+
+	list, err := proxyClient.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String("dir with space/")})
+	require.NoError(t, err)
+	require.Len(t, list.Contents, 1)
+}
+
+func TestBadAuthAndPresignedURL(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	body := []byte("presign payload")
+	putBytes(t, bucket, "presigned.txt", body)
+
+	badClient := newS3Client(proxyServer.URL, proxyAccessKey, "wrong-secret", garageRegion)
+	_, err := badClient.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("presigned.txt")})
+	require.Error(t, err)
+
+	presigner := s3.NewPresignClient(proxyClient)
+	pre, err := presigner.PresignGetObject(context.Background(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("presigned.txt"),
+	}, func(o *s3.PresignOptions) { o.Expires = time.Minute })
+	require.NoError(t, err)
+	resp, err := httpGet(pre.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	presignedBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, presignedBody)
+}
+
+func httpGet(rawURL string) (*http.Response, error) {
+	return http.DefaultClient.Get(rawURL)
+}
+
+func TestMultipartLifecycle(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	ctx := context.Background()
+	created, err := proxyClient.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String("multipart.bin")})
+	require.NoError(t, err)
+	uploadID := created.UploadId
+
+	part1 := bytes.Repeat([]byte{'A'}, 5*1024*1024)
+	part2 := []byte("part-two")
+	up1, err := proxyClient.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(bucket), Key: aws.String("multipart.bin"), UploadId: uploadID, PartNumber: aws.Int32(1), Body: bytes.NewReader(part1)})
+	require.NoError(t, err)
+	up2, err := proxyClient.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(bucket), Key: aws.String("multipart.bin"), UploadId: uploadID, PartNumber: aws.Int32(2), Body: bytes.NewReader(part2)})
+	require.NoError(t, err)
+
+	parts, err := proxyClient.ListParts(ctx, &s3.ListPartsInput{Bucket: aws.String(bucket), Key: aws.String("multipart.bin"), UploadId: uploadID})
+	require.NoError(t, err)
+	require.Len(t, parts.Parts, 2)
+
+	_, err = proxyClient.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String(bucket), Key: aws.String("multipart.bin"), UploadId: uploadID,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{PartNumber: aws.Int32(1), ETag: up1.ETag}, {PartNumber: aws.Int32(2), ETag: up2.ETag}}},
+	})
+	require.NoError(t, err)
+	want := append(append([]byte{}, part1...), part2...)
+	require.Equal(t, want, getBytes(t, bucket, "multipart.bin"))
+	require.Error(t, directGetWithoutKey(t, bucket, "multipart.bin"))
+}
+
+func TestMultipartAbort(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	ctx := context.Background()
+	created, err := proxyClient.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String("aborted.bin")})
+	require.NoError(t, err)
+	_, err = proxyClient.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(bucket), Key: aws.String("aborted.bin"), UploadId: created.UploadId, PartNumber: aws.Int32(1), Body: bytes.NewReader(bytes.Repeat([]byte{'A'}, 5*1024*1024))})
+	require.NoError(t, err)
+	list, err := proxyClient.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket)})
+	require.NoError(t, err)
+	require.NotEmpty(t, list.Uploads)
+	_, err = proxyClient.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String("aborted.bin"), UploadId: created.UploadId})
+	require.NoError(t, err)
+}
+
+func TestUploadPartCopy(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	ctx := context.Background()
+	putBytes(t, bucket, "source.bin", bytes.Repeat([]byte{'B'}, 5*1024*1024))
+	created, err := proxyClient.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String("part-copy.bin")})
+	require.NoError(t, err)
+	copied, err := proxyClient.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
+		Bucket: aws.String(bucket), Key: aws.String("part-copy.bin"), UploadId: created.UploadId, PartNumber: aws.Int32(1), CopySource: aws.String(bucket + "/source.bin"),
+	})
+	require.NoError(t, err)
+	etag := copied.CopyPartResult.ETag
+	_, err = proxyClient.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String(bucket), Key: aws.String("part-copy.bin"), UploadId: created.UploadId,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{PartNumber: aws.Int32(1), ETag: etag}}},
+	})
+	require.NoError(t, err)
+}
+
+func TestPassthroughSSEC(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	body := []byte("passthrough payload")
+	keyBytes := bytes.Repeat([]byte{'K'}, 32)
+	_, err := proxyClient.PutObject(context.Background(), &s3.PutObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("passthrough.txt"), Body: bytes.NewReader(body),
+		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(base64.StdEncoding.EncodeToString(keyBytes)),
+		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(mustMD5(keyBytes))),
+	})
+	require.NoError(t, err)
+	out, err := proxyClient.GetObject(context.Background(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("passthrough.txt"),
+		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(base64.StdEncoding.EncodeToString(keyBytes)),
+		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(mustMD5(keyBytes))),
+	})
+	require.NoError(t, err)
+	defer out.Body.Close()
+	got, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, got)
+}
+
+func TestBatchDeleteSingleDeleteAndMetrics(t *testing.T) {
+	t.Parallel()
+	bucket := createBucket(t)
+	putBytes(t, bucket, "batch-1.txt", []byte("one"))
+	putBytes(t, bucket, "batch-2.txt", []byte("two"))
+	_, err := proxyClient.DeleteObjects(context.Background(), &s3.DeleteObjectsInput{
+		Bucket: aws.String(bucket), Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("batch-1.txt")}, {Key: aws.String("batch-2.txt")}}, Quiet: aws.Bool(true)},
+	})
+	require.NoError(t, err)
+	list, err := proxyClient.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+	require.NoError(t, err)
+	require.Empty(t, list.Contents)
+
+	putBytes(t, bucket, "single.txt", []byte("single"))
+	_, err = proxyClient.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String("single.txt")})
+	require.NoError(t, err)
+
+	resp, err := httpGet(proxyServer.URL + "/metrics")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	metrics := string(b)
+	require.Contains(t, metrics, `ssec_injected="true"`)
+	require.Contains(t, metrics, `ssec_injected="false"`)
+}
+
+func mustMD5(key []byte) []byte {
+	sum := md5.Sum(key)
+	return sum[:]
+}
