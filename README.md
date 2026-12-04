@@ -86,9 +86,20 @@ docker compose up --build                # local test against MinIO
 ## Garage integration test
 
 The opt-in integration test starts a disposable single-node `dxflrs/garage` container and the
-proxy, then uses AWS CLI v2 to create a bucket and exercise put, head, list, get and delete through
-the proxy. The client does not send SSE-C headers; the test also verifies that the object is
-encrypted in Garage and can be read directly only when the test key is supplied.
+proxy, then uses AWS CLI v2 against live S3 operations. It covers single-part PUT/GET/HEAD/list,
+CopyObject, multipart create/upload/list/complete/abort, UploadPartCopy, range reads, custom
+metadata, nested and special-character keys, presigned URLs, bad credentials, PASSTHROUGH SSE-C,
+batch and single-object deletion, `/readyz`, `/metrics`, and direct key-required reads from Garage.
+
+The test has two documented phases:
+
+- `tests/integration/run.sh` provisions Garage, builds and starts the proxy, waits for `/readyz`,
+  runs the client container, checks proxy logs for test secrets, and removes all containers and volumes.
+- `tests/integration/client-test.sh` performs the AWS CLI assertions and expects its environment to
+  contain the proxy endpoint, Garage endpoint, upstream credentials, and base64 customer key.
+
+See [`tests/integration/README.md`](tests/integration/README.md) for prerequisites, coverage, environment
+variables, debugging, and cleanup behavior.
 
 Requirements: Docker with Compose, `curl`, and permission to build/run containers.
 

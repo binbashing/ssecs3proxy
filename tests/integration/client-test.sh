@@ -1,4 +1,9 @@
 #!/bin/sh
+# Live Garage/SSE-C integration smoke test.
+#
+# Runs inside the AWS CLI container from compose.yaml. Normal operations use
+# the proxy; upstream credentials are used only for direct-storage encryption
+# checks. The proxy is expected to inject and manage SSE-C headers transparently.
 set -eu
 
 bucket=integration-bucket
@@ -40,6 +45,7 @@ aws --endpoint-url "$GARAGE_ENDPOINT" s3api get-object \
   --sse-customer-key fileb:///tmp/customer-key.bin "$direct_from_garage" >/dev/null
 cmp "$source" "$direct_from_garage"
 
+# CopyObject: destination and copy-source SSE-C headers must both be injected.
 copy_key=roundtrip-copy.txt
 aws --endpoint-url "$PROXY_ENDPOINT" s3api copy-object \
   --bucket "$bucket" --key "$copy_key" --copy-source "$bucket/$key" >/dev/null
@@ -47,6 +53,8 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
   --bucket "$bucket" --key "$copy_key" /tmp/ssecs3proxy-copy-through-proxy >/dev/null
 cmp "$source" /tmp/ssecs3proxy-copy-through-proxy
 
+# Multipart lifecycle: create/part/complete operations must be SSE-C aware,
+# while list-parts and completion classification must not inject stray headers.
 mpu_key=multipart.bin
 mpu_source=/tmp/ssecs3proxy-mpu-source
 mpu_result=/tmp/ssecs3proxy-mpu-result
@@ -72,6 +80,7 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
   --bucket "$bucket" --key "$mpu_key" "$mpu_result" >/dev/null
 cmp "$mpu_source" "$mpu_result"
 
+# Multipart abort/listing: list operations and abort must remain SSE-C-free.
 abort_key=aborted-multipart.bin
 abort_upload_id=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api create-multipart-upload \
   --bucket "$bucket" --key "$abort_key" --query 'UploadId' --output text)
@@ -83,6 +92,7 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api list-multipart-uploads \
 aws --endpoint-url "$PROXY_ENDPOINT" s3api abort-multipart-upload \
   --bucket "$bucket" --key "$abort_key" --upload-id "$abort_upload_id" >/dev/null
 
+# Special keys, range GET, metadata, and prefix encoding.
 spaced_key='dir with space/a+b (1).txt'
 printf '0123456789abcdefghij' > /tmp/ssecs3proxy-range-source
 aws --endpoint-url "$PROXY_ENDPOINT" s3api put-object \
@@ -115,6 +125,7 @@ count=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api list-objects-v2 \
   --bucket "$bucket" --prefix 'dir with space/' --query 'length(Contents)' --output text)
 test "$count" = 1
 
+# Authentication, presigned URLs, and client-supplied PASSTHROUGH SSE-C keys.
 if AWS_SECRET_ACCESS_KEY=wrong-secret aws --endpoint-url "$PROXY_ENDPOINT" \
   s3api get-object --bucket "$bucket" --key "$key" /tmp/ssecs3proxy-bad-auth >/dev/null 2>&1; then
   echo "Bad credential unexpectedly authenticated" >&2
@@ -148,6 +159,7 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api complete-multipart-upload \
   --bucket "$bucket" --key "$part_copy_key" --upload-id "$part_copy_upload_id" \
   --multipart-upload '{"Parts":[{"PartNumber":1,"ETag":"'"$part_copy_etag"'"}]}' >/dev/null
 
+# Cleanup: batch delete must remove every test object and report no failures.
 aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-objects \
   --bucket "$bucket" --delete '{"Objects":[{"Key":"'"$key"'"},{"Key":"'"$copy_key"'"},{"Key":"'"$spaced_key"'"},{"Key":"'"$mpu_key"'"},{"Key":"'"$part_copy_key"'"},{"Key":"'"$passthrough_key"'"}],"Quiet":true}' >/dev/null
 
@@ -160,6 +172,7 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api put-object \
 aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-object \
   --bucket "$bucket" --key single-delete.txt >/dev/null
 
+# Admin and metric assertions confirm readiness and both injected/non-injected request labels.
 curl --fail --silent http://proxy:9090/readyz >/dev/null
 metrics=$(curl --fail --silent http://proxy:9090/metrics)
 printf '%s' "$metrics" | grep -q 'ssec_injected="true"'
