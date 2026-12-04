@@ -33,6 +33,8 @@ services:
       AWS_SECRET_ACCESS_KEY: proxysecret
       AWS_DEFAULT_REGION: us-east-1
       AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       PROXY_ENDPOINT: http://proxy:8080
       GARAGE_ENDPOINT: http://garage:3900
       UPSTREAM_ACCESS_KEY_ID: GK0123456789abcdef01234567

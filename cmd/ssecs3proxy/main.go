@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -50,11 +51,26 @@ func run() int {
 		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second},
 		{Addr: cfg.AdminAddr, Handler: admin, ReadHeaderTimeout: 10 * time.Second},
 	}
-	errc := make(chan error, len(servers))
+
+	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
+		ln, listenErr := net.Listen("tcp", s.Addr)
+		if listenErr != nil {
+			log.Error("listener failed", "addr", s.Addr, "error", listenErr.Error())
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return 1
+		}
+		listeners = append(listeners, ln)
+	}
+
+	errc := make(chan error, len(servers))
+	for i, s := range servers {
+		ln := listeners[i]
 		go func() {
 			log.Info("listening", "addr", s.Addr)
-			errc <- s.ListenAndServe()
+			errc <- s.Serve(ln)
 		}()
 	}
 	ready.Set(true)

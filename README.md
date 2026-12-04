@@ -61,7 +61,20 @@ publishes the exact tag name and updates `latest` on Docker Hub. For example,
 `binbashing/ssecs3proxy:latest`.
 
 Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
-(respond 501); clients should send `UNSIGNED-PAYLOAD` (over TLS) or a regular payload hash.
+(respond 501). AWS CLI and SDK clients should use regular hashed payloads or set
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` (and optionally
+`AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`) to avoid `STREAMING-UNSIGNED-PAYLOAD-TRAILER`.
+
+## Streaming uploads
+
+When using AWS CLI or AWS SDK v2, prefer:
+
+```sh
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+```
+
+This keeps uploads on the regular payload signature path currently supported by the proxy.
 
 ## Run
 

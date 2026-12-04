@@ -286,3 +286,26 @@ func TestVirtualHostedAndPresigned(t *testing.T) {
 		t.Fatal(got.verifyErr)
 	}
 }
+
+func TestOutboundQueryUsesPercentEncoding(t *testing.T) {
+	px, got, _ := setup(t, config.ModePassthrough)
+	resp := do(t, px.URL, "GET", "/b/k?prefix=dir%20with%20space%2Fa%2Bb", "", nil, good)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if !strings.Contains(got.query, "prefix=dir%20with%20space%2Fa%2Bb") {
+		t.Fatalf("query used wrong encoding: %q", got.query)
+	}
+}
+
+func TestCopySSECEnforceMode(t *testing.T) {
+	h := map[string]string{
+		"X-Amz-Copy-Source": "/b/src",
+		hKey:                "client-destination",
+	}
+	px, got, _ := setup(t, config.ModeEnforce)
+	resp := do(t, px.URL, "PUT", "/b/k", "", h, good)
+	if resp.StatusCode != 400 || got.method != "" {
+		t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
+	}
+}

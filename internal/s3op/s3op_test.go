@@ -35,6 +35,7 @@ func TestClassify(t *testing.T) {
 		{"delete object", "DELETE", "b", "k", "", nil, DeleteObject, false, false},
 		{"object acl", "GET", "b", "k", "acl", nil, ObjectSubresource, false, false},
 		{"object tagging put", "PUT", "b", "k", "tagging", nil, ObjectSubresource, false, false},
+		{"get object attributes", "GET", "b", "k", "attributes", nil, GetObject, true, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

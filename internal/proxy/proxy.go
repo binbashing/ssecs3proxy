@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,8 +32,6 @@ const (
 	hCopyKey    = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key"
 	hCopyKeyMD5 = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key-Md5"
 )
-
-var ssecHeaders = []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5}
 
 type ctxKey struct{}
 
@@ -126,7 +126,10 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 
 	res, err := p.verifier.Verify(r)
 	if err != nil {
-		se := err.(*sigv4.Error)
+		var se *sigv4.Error
+		if !errors.As(err, &se) {
+			se = &sigv4.Error{Code: sigv4.CodeAccessDenied, Message: err.Error()}
+		}
 		status := http.StatusForbidden
 		if se.Code == sigv4.CodeNotImplemented {
 			status = http.StatusNotImplemented
@@ -188,12 +191,31 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	if info.presign {
 		q = sigv4.StripPresign(q)
 	}
+	type encodedPair struct{ key, value string }
+	encoded := make([]encodedPair, 0)
+	for key, values := range q {
+		for _, value := range values {
+			encoded = append(encoded, encodedPair{
+				key: sigv4.URIEncode(key, true), value: sigv4.URIEncode(value, true),
+			})
+		}
+	}
+	sort.Slice(encoded, func(i, j int) bool {
+		if encoded[i].key != encoded[j].key {
+			return encoded[i].key < encoded[j].key
+		}
+		return encoded[i].value < encoded[j].value
+	})
+	rawQuery := make([]string, len(encoded))
+	for i, pair := range encoded {
+		rawQuery[i] = pair.key + "=" + pair.value
+	}
 	out.URL = &url.URL{
 		Scheme:   ep.Scheme,
 		Host:     ep.Host,
 		Path:     strings.TrimSuffix(ep.Path, "/") + path,
 		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + sigv4.EncodePath(path),
-		RawQuery: q.Encode(),
+		RawQuery: strings.Join(rawQuery, "&"),
 	}
 	out.Host = ep.Host
 	payloadHash := info.payloadHash

@@ -122,3 +122,22 @@ func TestRejectUnsignedOperationHeader(t *testing.T) {
 		t.Fatal("signed copy-source header should be accepted")
 	}
 }
+
+func TestCanonicalRequestDoesNotMutateHeaders(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://s3.local/bucket/key", nil)
+	r.Header["X-Amz-Meta-Note"] = []string{"hello  world"}
+	before := r.Header["X-Amz-Meta-Note"][0]
+	if _, err := canonicalRequest(r, []string{"host", "x-amz-meta-note"}, unsignedPay, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Header["X-Amz-Meta-Note"][0]; got != before {
+		t.Fatalf("header mutated: got %q, want %q", got, before)
+	}
+}
+
+func TestDuplicateSignedHeadersRejected(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://s3.local/bucket/key", nil)
+	if _, err := canonicalRequest(r, []string{"host", "host"}, unsignedPay, false); err == nil {
+		t.Fatal("duplicate signed headers should be rejected")
+	}
+}

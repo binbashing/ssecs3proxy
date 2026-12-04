@@ -57,7 +57,7 @@ func (o Operation) Path() string {
 
 // objectSubresources are query parameters that turn an object request into a
 // metadata operation that must not carry SSE-C headers.
-var objectSubresources = []string{"acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore", "select"}
+var objectSubresources = []string{"acl", "tagging", "retention", "legal-hold", "torrent", "restore", "select"}
 
 // SplitBucketKey extracts bucket and key from the request host and decoded
 // path. virtualHostDomains lists base domains for virtual-hosted-style

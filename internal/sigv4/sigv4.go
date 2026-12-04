@@ -155,15 +155,6 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 		}
 	}
 
-	if !presigned {
-		for _, name := range strings.Split(signedHeaders, ";") {
-			name = strings.ToLower(strings.TrimSpace(name))
-			if name == "" {
-				continue
-			}
-		}
-	}
-
 	signed := strings.Split(signedHeaders, ";")
 	if err := rejectUnsignedOperationHeaders(r, signed, presigned); err != nil {
 		return nil, err
@@ -215,11 +206,13 @@ func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned 
 func canonicalRequest(r *http.Request, signed []string, payloadHash string, presigned bool) (string, error) {
 	var hb strings.Builder
 	hasHost := false
+	normalizedSigned := make([]string, len(signed))
 	for i, name := range signed {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" || (i > 0 && name < strings.ToLower(signed[i-1])) {
+		if name == "" || (i > 0 && name <= normalizedSigned[i-1]) {
 			return "", fail(CodeAccessDenied, "malformed signed headers")
 		}
+		normalizedSigned[i] = name
 		var val string
 		if name == "host" {
 			hasHost = true
@@ -229,10 +222,11 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 			if len(vals) == 0 {
 				return "", fail(CodeAccessDenied, "signed header missing: "+name)
 			}
+			normalizedVals := make([]string, len(vals))
 			for j := range vals {
-				vals[j] = strings.Join(strings.Fields(vals[j]), " ")
+				normalizedVals[j] = strings.Join(strings.Fields(vals[j]), " ")
 			}
-			val = strings.Join(vals, ",")
+			val = strings.Join(normalizedVals, ",")
 		}
 		hb.WriteString(name + ":" + val + "\n")
 	}
@@ -271,7 +265,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		path,
 		strings.Join(pairs, "&"),
 		hb.String(),
-		strings.Join(signed, ";"),
+		strings.Join(normalizedSigned, ";"),
 		payloadHash,
 	}, "\n"), nil
 }

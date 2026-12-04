@@ -48,7 +48,7 @@ compose exec -T garage /garage bucket allow --read --write --owner \
 
 compose up -d --build proxy
 attempt=0
-until curl --fail --silent http://127.0.0.1:19090/healthz >/dev/null; do
+until curl --fail --silent http://127.0.0.1:19090/readyz >/dev/null; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 30 ]; then
     echo "ssecs3proxy did not become ready" >&2
