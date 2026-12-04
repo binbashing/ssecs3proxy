@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	testcontainers "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"log/slog"
 
 	"github.com/binbashing/ssecs3proxy/internal/config"
 	"github.com/binbashing/ssecs3proxy/internal/proxy"
@@ -51,9 +51,9 @@ var (
 	proxyClient     *s3.Client
 	garageDirect    *s3.Client
 	customerKey     []byte
-	proxyLogs       bytes.Buffer
-	proxyLogsMu     sync.Mutex
 	logOutput       synchronizedBuffer
+
+	garageEndpoint string
 )
 
 type synchronizedBuffer struct {
@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	garageEndpoint := "http://" + host + ":" + port.Port()
+	garageEndpoint = "http://" + host + ":" + port.Port()
 	garageURL, err := url.Parse(garageEndpoint)
 	if err != nil {
 		panic(err)
@@ -134,8 +134,16 @@ func TestMain(m *testing.M) {
 	proxyServer = httptest.NewServer(proxyMux)
 
 	adminMux := http.NewServeMux()
+	ready := &proxy.Ready{}
+	ready.Set(true)
 	adminMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	adminMux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	adminMux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Get() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	adminMux.Handle("/metrics", px.Metrics)
 	adminServer = httptest.NewServer(adminMux)
 
@@ -344,6 +352,7 @@ func TestBadAuthAndPresignedURL(t *testing.T) {
 	require.Error(t, err)
 	var apiErr smithy.APIError
 	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, "SignatureDoesNotMatch", apiErr.ErrorCode())
 
 	presigner := s3.NewPresignClient(proxyClient)
 	pre, err := presigner.PresignGetObject(context.Background(), &s3.GetObjectInput{
@@ -501,7 +510,7 @@ func TestExistingSSECEnforce(t *testing.T) {
 	customerMD5 := md5.Sum(customerKey)
 	cfg := &config.Config{
 		ProxyAccessKeyID: proxyAccessKey, ProxySecretAccessKey: proxySecretKey,
-		UpstreamEndpoint: mustURL(t, garageEndpointForTest()), UpstreamRegion: garageRegion,
+		UpstreamEndpoint: mustURL(t, garageEndpoint), UpstreamRegion: garageRegion,
 		UpstreamAccessKeyID: garageAccessKey, UpstreamSecretAccessKey: garageSecretKey,
 		Key: customerKey, KeyBase64: customerKeyBase64,
 		KeyMD5:           base64.StdEncoding.EncodeToString(customerMD5[:]),
@@ -521,14 +530,21 @@ func TestExistingSSECEnforce(t *testing.T) {
 	require.Contains(t, apiErr.Error(), "InvalidRequest")
 }
 
-func garageEndpointForTest() string {
-	host, _ := garageContainer.Host(context.Background())
-	port, _ := garageContainer.MappedPort(context.Background(), "3900/tcp")
-	return "http://" + host + ":" + port.Port()
-}
-
 func mustURL(t *testing.T, raw string) *url.URL {
 	u, err := url.Parse(raw)
 	require.NoError(t, err)
 	return u
+}
+
+func TestAdminEndpoints(t *testing.T) {
+	t.Parallel()
+	health, err := httpGet(adminServer.URL + "/healthz")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, health.StatusCode)
+	health.Body.Close()
+
+	ready, err := httpGet(adminServer.URL + "/readyz")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, ready.StatusCode)
+	ready.Body.Close()
 }

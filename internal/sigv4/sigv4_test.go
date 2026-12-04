@@ -115,10 +115,10 @@ func TestSigV4Helpers(t *testing.T) {
 func TestRejectUnsignedOperationHeader(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPut, "http://s3.local/bucket/key", nil)
 	r.Header.Set("X-Amz-Copy-Source", "/bucket/source")
-	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-date"}, false); err == nil {
+	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-date"}); err == nil {
 		t.Fatal("unsigned copy-source header should be rejected")
 	}
-	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-copy-source"}, false); err != nil {
+	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-copy-source"}); err != nil {
 		t.Fatal("signed copy-source header should be accepted")
 	}
 }

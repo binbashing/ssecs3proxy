@@ -156,7 +156,7 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	}
 
 	signed := strings.Split(signedHeaders, ";")
-	if err := rejectUnsignedOperationHeaders(r, signed, presigned); err != nil {
+	if err := rejectUnsignedOperationHeaders(r, signed); err != nil {
 		return nil, err
 	}
 
@@ -177,7 +177,7 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	return &Result{Presigned: presigned, PayloadHash: payloadHash}, nil
 }
 
-func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned bool) error {
+func rejectUnsignedOperationHeaders(r *http.Request, signed []string) error {
 	signedSet := make(map[string]bool, len(signed))
 	for _, name := range signed {
 		signedSet[strings.ToLower(strings.TrimSpace(name))] = true
