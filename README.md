@@ -117,17 +117,17 @@ If the proxy is down, read objects straight from the backend with the same key a
 credentials:
 
 ```sh
-KEY=$(cat key.b64 | base64 -d)   # raw 32-byte key; the CLI base64-encodes and MD5s it for you
+base64 --decode key.b64 > key.bin
 aws --endpoint-url http://garage:3900 s3api get-object \
   --bucket my-bucket --key path/to/object \
-  --sse-customer-algorithm AES256 --sse-customer-key "$KEY" out.bin
+  --sse-customer-algorithm AES256 --sse-customer-key fileb://key.bin out.bin
 
 # or with s5cmd
-s5cmd --endpoint-url http://garage:3900 cp --sse-c AES256 --sse-c-key "$KEY" s3://my-bucket/path/to/object .
+s5cmd --endpoint-url http://garage:3900 cp --sse-c AES256 --sse-c-key fileb://key.bin s3://my-bucket/path/to/object .
 ```
 
-(`aws s3 cp` accepts `--sse-c AES256 --sse-c-key "$KEY"`.) Raw keys are binary: prefer
-`--sse-c-key fileb://key.bin` after `base64 -d key.b64 > key.bin`.
+`aws s3 cp` accepts `--sse-c AES256 --sse-c-key fileb://key.bin`. Decode only into a binary file;
+shell variables cannot safely preserve arbitrary 32-byte keys.
 
 ## Development
 

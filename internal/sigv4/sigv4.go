@@ -51,7 +51,8 @@ type Verifier struct {
 
 // Result describes a successfully verified request.
 type Result struct {
-	Presigned bool
+	Presigned   bool
+	PayloadHash string
 }
 
 // IsPresignParam reports whether the query parameter belongs to a presigned URL.
@@ -154,7 +155,21 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 		}
 	}
 
-	canon, err := canonicalRequest(r, strings.Split(signedHeaders, ";"), payloadHash, presigned)
+	if !presigned {
+		for _, name := range strings.Split(signedHeaders, ";") {
+			name = strings.ToLower(strings.TrimSpace(name))
+			if name == "" {
+				continue
+			}
+		}
+	}
+
+	signed := strings.Split(signedHeaders, ";")
+	if err := rejectUnsignedOperationHeaders(r, signed, presigned); err != nil {
+		return nil, err
+	}
+
+	canon, err := canonicalRequest(r, signed, payloadHash, presigned)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +183,33 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	if !hmac.Equal([]byte(want), []byte(strings.ToLower(signature))) {
 		return nil, fail(CodeSignatureDoesNotMatch, "the request signature does not match")
 	}
-	return &Result{Presigned: presigned}, nil
+	return &Result{Presigned: presigned, PayloadHash: payloadHash}, nil
+}
+
+func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned bool) error {
+	signedSet := make(map[string]bool, len(signed))
+	for _, name := range signed {
+		signedSet[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	operationHeaders := map[string]bool{
+		"x-amz-copy-source": true,
+		"x-amz-server-side-encryption-customer-algorithm":             true,
+		"x-amz-server-side-encryption-customer-key":                   true,
+		"x-amz-server-side-encryption-customer-key-md5":               true,
+		"x-amz-copy-source-server-side-encryption-customer-algorithm": true,
+		"x-amz-copy-source-server-side-encryption-customer-key":       true,
+		"x-amz-copy-source-server-side-encryption-customer-key-md5":   true,
+		"x-amz-metadata-directive":                                    true,
+		"x-amz-tagging":                                               true,
+		"x-amz-acl":                                                   true,
+	}
+	for name := range r.Header {
+		lower := strings.ToLower(name)
+		if operationHeaders[lower] && !signedSet[lower] {
+			return fail(CodeAccessDenied, "unsigned operation-affecting x-amz header: "+name)
+		}
+	}
+	return nil
 }
 
 func canonicalRequest(r *http.Request, signed []string, payloadHash string, presigned bool) (string, error) {
@@ -200,23 +241,34 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 	}
 
 	var pairs []string
+	type encodedPair struct{ key, value string }
+	var encoded []encodedPair
 	for k, vals := range r.URL.Query() {
 		if presigned && strings.EqualFold(k, "X-Amz-Signature") {
 			continue
 		}
 		for _, val := range vals {
-			pairs = append(pairs, URIEncode(k, true)+"="+URIEncode(val, true))
+			encoded = append(encoded, encodedPair{URIEncode(k, true), URIEncode(val, true)})
 		}
 	}
-	sort.Strings(pairs)
+	pairs = make([]string, len(encoded))
+	sort.Slice(encoded, func(i, j int) bool {
+		if encoded[i].key != encoded[j].key {
+			return encoded[i].key < encoded[j].key
+		}
+		return encoded[i].value < encoded[j].value
+	})
+	for i := range encoded {
+		pairs[i] = encoded[i].key + "=" + encoded[i].value
+	}
 
-	path := r.URL.Path
+	path := r.URL.EscapedPath()
 	if path == "" {
 		path = "/"
 	}
 	return strings.Join([]string{
 		r.Method,
-		EncodePath(path),
+		path,
 		strings.Join(pairs, "&"),
 		hb.String(),
 		strings.Join(signed, ";"),

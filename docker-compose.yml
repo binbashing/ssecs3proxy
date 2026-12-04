@@ -13,8 +13,10 @@ services:
     build: .
     depends_on: [minio]
     ports: ["8080:8080", "9090:9090"]
+    volumes:
+      - ./key.b64:/keys/key.b64:ro
     environment:
-      SSECS3PROXY_KEY_BASE64: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+      SSECS3PROXY_KEY_FILE: /keys/key.b64
       SSECS3PROXY_PROXY_ACCESS_KEY_ID: proxykey
       SSECS3PROXY_PROXY_SECRET_ACCESS_KEY: proxysecret
       SSECS3PROXY_UPSTREAM_ENDPOINT: http://minio:9000

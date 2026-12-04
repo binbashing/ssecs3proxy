@@ -15,11 +15,13 @@ import (
 	"github.com/binbashing/ssecs3proxy/internal/proxy"
 )
 
-func main() {
+func main() { os.Exit(run()) }
+
+func run() int {
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "error", err.Error())
-		os.Exit(1)
+		return 1
 	}
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	var h slog.Handler = slog.NewJSONHandler(os.Stdout, opts)
@@ -59,12 +61,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	exitCode := 0
 	select {
 	case <-ctx.Done():
 		log.Info("shutting down")
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "error", err.Error())
+			exitCode = 1
 		}
 	}
 	ready.Set(false)
@@ -73,4 +77,5 @@ func main() {
 	for _, s := range servers {
 		_ = s.Shutdown(sctx)
 	}
+	return exitCode
 }

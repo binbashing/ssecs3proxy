@@ -36,9 +36,12 @@ var ssecHeaders = []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD
 type ctxKey struct{}
 
 type reqInfo struct {
-	op       s3op.Operation
-	presign  bool
-	injected bool
+	op           s3op.Operation
+	presign      bool
+	injected     bool
+	destInjected bool
+	copyInjected bool
+	payloadHash  string
 }
 
 // Proxy is the S3 handler.
@@ -132,22 +135,31 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 		return
 	}
 	info.presign = res.Presigned
+	info.payloadHash = res.PayloadHash
 
 	if info.op.InjectSSEC {
-		existing := false
-		for _, h := range ssecHeaders {
-			if r.Header.Get(h) != "" {
-				existing = true
-			}
-		}
-		switch {
-		case existing && p.cfg.ExistingSSECMode == config.ModeEnforce:
+		destinationPresent := r.Header.Get(hAlgo) != "" || r.Header.Get(hKey) != "" || r.Header.Get(hKeyMD5) != ""
+		if destinationPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
 			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
 				"client-supplied SSE-C headers are not allowed")
 			return
-		case !existing:
-			info.injected = true
 		}
+		if !destinationPresent {
+			info.destInjected = true
+		}
+
+		if info.op.InjectCopySource {
+			copyPresent := r.Header.Get(hCopyAlgo) != "" || r.Header.Get(hCopyKey) != "" || r.Header.Get(hCopyKeyMD5) != ""
+			if copyPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
+				writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+					"client-supplied SSE-C headers are not allowed")
+				return
+			}
+			if !copyPresent {
+				info.copyInjected = true
+			}
+		}
+		info.injected = info.destInjected || info.copyInjected
 	}
 	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, info)))
 }
@@ -157,19 +169,18 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	out := pr.Out
 	ep := p.cfg.UpstreamEndpoint
 
-	// Strip client auth / signing headers; hop-by-hop already removed.
 	for _, h := range []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256", "X-Amz-Security-Token", "Date"} {
 		out.Header.Del(h)
 	}
-	if info.injected {
+	if info.destInjected {
 		out.Header.Set(hAlgo, "AES256")
 		out.Header.Set(hKey, p.cfg.KeyBase64)
 		out.Header.Set(hKeyMD5, p.cfg.KeyMD5)
-		if info.op.InjectCopySource {
-			out.Header.Set(hCopyAlgo, "AES256")
-			out.Header.Set(hCopyKey, p.cfg.KeyBase64)
-			out.Header.Set(hCopyKeyMD5, p.cfg.KeyMD5)
-		}
+	}
+	if info.copyInjected {
+		out.Header.Set(hCopyAlgo, "AES256")
+		out.Header.Set(hCopyKey, p.cfg.KeyBase64)
+		out.Header.Set(hCopyKeyMD5, p.cfg.KeyMD5)
 	}
 
 	path := info.op.Path()
@@ -185,10 +196,14 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		RawQuery: q.Encode(),
 	}
 	out.Host = ep.Host
-	out.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	payloadHash := info.payloadHash
+	if payloadHash == "" {
+		payloadHash = "UNSIGNED-PAYLOAD"
+	}
+	out.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	out.Header.Del("Accept-Encoding")
 
-	if err := p.signer.SignHTTP(out.Context(), p.creds, out, "UNSIGNED-PAYLOAD", "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
+	if err := p.signer.SignHTTP(out.Context(), p.creds, out, payloadHash, "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
 		p.log.Error("signing failed", "error", err.Error())
 	}
 }
