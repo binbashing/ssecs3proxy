@@ -68,10 +68,10 @@ func run() int {
 	errc := make(chan error, len(servers))
 	for i, s := range servers {
 		ln := listeners[i]
-		go func() {
-			log.Info("listening", "addr", s.Addr)
+		go func(s *http.Server, ln net.Listener) {
+			log.Info("listening", "addr", ln.Addr().String())
 			errc <- s.Serve(ln)
-		}()
+		}(s, ln)
 	}
 	ready.Set(true)
 

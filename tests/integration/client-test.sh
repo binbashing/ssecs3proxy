@@ -92,15 +92,77 @@ aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
   --bucket "$bucket" --key "$spaced_key" --range bytes=0-9 /tmp/ssecs3proxy-range >/dev/null
 printf '0123456789' > /tmp/ssecs3proxy-range-expected
 cmp /tmp/ssecs3proxy-range-expected /tmp/ssecs3proxy-range
+aws --endpoint-url "$PROXY_ENDPOINT" s3api head-object \
+  --bucket "$bucket" --key "$spaced_key" >/dev/null
+
+if AWS_ACCESS_KEY_ID="$UPSTREAM_ACCESS_KEY_ID" \
+  AWS_SECRET_ACCESS_KEY="$UPSTREAM_SECRET_ACCESS_KEY" \
+  aws --endpoint-url "$GARAGE_ENDPOINT" s3api get-object \
+    --bucket "$bucket" --key "$copy_key" /tmp/ssecs3proxy-copy-unkeyed >/dev/null 2>&1; then
+  echo "Copy unexpectedly readable without SSE-C key" >&2
+  exit 1
+fi
+
+if AWS_ACCESS_KEY_ID="$UPSTREAM_ACCESS_KEY_ID" \
+  AWS_SECRET_ACCESS_KEY="$UPSTREAM_SECRET_ACCESS_KEY" \
+  aws --endpoint-url "$GARAGE_ENDPOINT" s3api get-object \
+    --bucket "$bucket" --key "$mpu_key" /tmp/ssecs3proxy-mpu-unkeyed >/dev/null 2>&1; then
+  echo "Multipart object unexpectedly readable without SSE-C key" >&2
+  exit 1
+fi
 
 count=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api list-objects-v2 \
   --bucket "$bucket" --prefix 'dir with space/' --query 'length(Contents)' --output text)
 test "$count" = 1
 
+if AWS_SECRET_ACCESS_KEY=wrong-secret aws --endpoint-url "$PROXY_ENDPOINT" \
+  s3api get-object --bucket "$bucket" --key "$key" /tmp/ssecs3proxy-bad-auth >/dev/null 2>&1; then
+  echo "Bad credential unexpectedly authenticated" >&2
+  exit 1
+fi
+
+presigned_url=$(aws --endpoint-url "$PROXY_ENDPOINT" s3 presign \
+  "s3://$bucket/$key" --expires-in 60)
+curl --fail --silent --output /tmp/ssecs3proxy-presigned "$presigned_url" >/dev/null
+cmp "$source" /tmp/ssecs3proxy-presigned
+
+passthrough_key=passthrough-key.txt
+printf '0123456789abcdef0123456789abcdef' > /tmp/ssecs3proxy-custom-key.bin
+aws --endpoint-url "$PROXY_ENDPOINT" s3api put-object \
+  --bucket "$bucket" --key "$passthrough_key" --body "$source" \
+  --sse-customer-algorithm AES256 --sse-customer-key fileb:///tmp/ssecs3proxy-custom-key.bin >/dev/null
+aws --endpoint-url "$PROXY_ENDPOINT" s3api get-object \
+  --bucket "$bucket" --key "$passthrough_key" \
+  --sse-customer-algorithm AES256 --sse-customer-key fileb:///tmp/ssecs3proxy-custom-key.bin \
+  /tmp/ssecs3proxy-passthrough >/dev/null
+cmp "$source" /tmp/ssecs3proxy-passthrough
+
+part_copy_key=part-copy.bin
+part_copy_upload_id=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api create-multipart-upload \
+  --bucket "$bucket" --key "$part_copy_key" --query 'UploadId' --output text)
+part_copy_etag=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api upload-part-copy \
+  --bucket "$bucket" --key "$part_copy_key" --part-number 1 --upload-id "$part_copy_upload_id" \
+  --copy-source "$bucket/$mpu_key" --query 'CopyPartResult.ETag' --output text)
+part_copy_etag=$(printf '%s' "$part_copy_etag" | tr -d '"')
+aws --endpoint-url "$PROXY_ENDPOINT" s3api complete-multipart-upload \
+  --bucket "$bucket" --key "$part_copy_key" --upload-id "$part_copy_upload_id" \
+  --multipart-upload '{"Parts":[{"PartNumber":1,"ETag":"'"$part_copy_etag"'"}]}' >/dev/null
+
 aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-objects \
-  --bucket "$bucket" --delete '{"Objects":[{"Key":"'"$key"'"},{"Key":"'"$copy_key"'"},{"Key":"'"$spaced_key"'"},{"Key":"'"$mpu_key"'"}],"Quiet":true}' >/dev/null
+  --bucket "$bucket" --delete '{"Objects":[{"Key":"'"$key"'"},{"Key":"'"$copy_key"'"},{"Key":"'"$spaced_key"'"},{"Key":"'"$mpu_key"'"},{"Key":"'"$part_copy_key"'"},{"Key":"'"$passthrough_key"'"}],"Quiet":true}' >/dev/null
+
+remaining=$(aws --endpoint-url "$PROXY_ENDPOINT" s3api list-objects-v2 \
+  --bucket "$bucket" --query 'length(Contents || `[]`)' --output text)
+test "$remaining" = 0
+
+aws --endpoint-url "$PROXY_ENDPOINT" s3api put-object \
+  --bucket "$bucket" --key single-delete.txt --body "$source" >/dev/null
+aws --endpoint-url "$PROXY_ENDPOINT" s3api delete-object \
+  --bucket "$bucket" --key single-delete.txt >/dev/null
 
 curl --fail --silent http://proxy:9090/readyz >/dev/null
-curl --fail --silent http://proxy:9090/metrics | grep -q 'ssecs3proxy_requests_total'
+metrics=$(curl --fail --silent http://proxy:9090/metrics)
+printf '%s' "$metrics" | grep -q 'ssec_injected="true"'
+printf '%s' "$metrics" | grep -q 'ssec_injected="false"'
 
 echo "Garage SSE-C integration test passed"

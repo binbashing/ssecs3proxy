@@ -226,6 +226,9 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	out.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	out.Header.Del("Accept-Encoding")
 
+	// Garage v1.0.1 and aws-sdk-go-v2 disagree on repeated whitespace in
+	// canonicalized x-amz-meta-* values. Normalize the outbound clone (not pr.In)
+	// so the upstream signature and on-wire value match SigV4 canonicalization.
 	for name, values := range out.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
 			for i := range values {
@@ -237,6 +240,9 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 
 	if err := p.signer.SignHTTP(out.Context(), p.creds, out, payloadHash, "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
 		p.log.Error("signing failed", "error", err.Error())
+		ctx, cancel := context.WithCancel(out.Context())
+		cancel()
+		*out = *out.WithContext(ctx)
 	}
 }
 

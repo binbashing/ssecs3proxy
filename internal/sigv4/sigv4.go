@@ -182,21 +182,15 @@ func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned 
 	for _, name := range signed {
 		signedSet[strings.ToLower(strings.TrimSpace(name))] = true
 	}
-	operationHeaders := map[string]bool{
-		"x-amz-copy-source": true,
-		"x-amz-server-side-encryption-customer-algorithm":             true,
-		"x-amz-server-side-encryption-customer-key":                   true,
-		"x-amz-server-side-encryption-customer-key-md5":               true,
-		"x-amz-copy-source-server-side-encryption-customer-algorithm": true,
-		"x-amz-copy-source-server-side-encryption-customer-key":       true,
-		"x-amz-copy-source-server-side-encryption-customer-key-md5":   true,
-		"x-amz-metadata-directive":                                    true,
-		"x-amz-tagging":                                               true,
-		"x-amz-acl":                                                   true,
-	}
 	for name := range r.Header {
 		lower := strings.ToLower(name)
-		if operationHeaders[lower] && !signedSet[lower] {
+		if !strings.HasPrefix(lower, "x-amz-") || lower == "x-amz-trace-id" {
+			continue
+		}
+		if presignParams[lower] || lower == "x-amz-date" || lower == "x-amz-security-token" || lower == "x-amz-content-sha256" {
+			continue
+		}
+		if !signedSet[lower] {
 			return fail(CodeAccessDenied, "unsigned operation-affecting x-amz header: "+name)
 		}
 	}

@@ -57,3 +57,9 @@ until curl --fail --silent http://127.0.0.1:19090/readyz >/dev/null; do
   sleep 1
 done
 compose run --rm client
+logs=$(compose logs proxy)
+if printf '%s' "$logs" | grep -Fq 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' || \
+   printf '%s' "$logs" | grep -Fq '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; then
+  echo "Proxy logs expose an integration secret" >&2
+  exit 1
+fi

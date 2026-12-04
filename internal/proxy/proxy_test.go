@@ -299,14 +299,21 @@ func TestOutboundQueryUsesPercentEncoding(t *testing.T) {
 }
 
 func TestCopySSECEnforceMode(t *testing.T) {
-	h := map[string]string{
-		"X-Amz-Copy-Source": "/b/src",
-		hKey:                "client-destination",
+	tests := []struct {
+		name string
+		hdr  map[string]string
+	}{
+		{"destination key", map[string]string{"X-Amz-Copy-Source": "/b/src", hKey: "client-destination"}},
+		{"copy-source key", map[string]string{"X-Amz-Copy-Source": "/b/src", hCopyKey: "client-source"}},
 	}
-	px, got, _ := setup(t, config.ModeEnforce)
-	resp := do(t, px.URL, "PUT", "/b/k", "", h, good)
-	if resp.StatusCode != 400 || got.method != "" {
-		t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			px, got, _ := setup(t, config.ModeEnforce)
+			resp := do(t, px.URL, "PUT", "/b/k", "", tc.hdr, good)
+			if resp.StatusCode != 400 || got.method != "" {
+				t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
+			}
+		})
 	}
 }
 
