@@ -1,0 +1,95 @@
+package sigv4
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+)
+
+var (
+	creds = aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}
+	now   = time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	ver   = &Verifier{AccessKeyID: "AKID", SecretAccessKey: "secret", Now: func() time.Time { return now }}
+)
+
+func signed(t *testing.T, method, target, hash string, c aws.Credentials, at time.Time) *http.Request {
+	t.Helper()
+	r := httptest.NewRequest(method, "http://s3.local"+target, strings.NewReader(""))
+	r.Header.Set("X-Amz-Content-Sha256", hash)
+	s := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+	if err := s.SignHTTP(context.Background(), c, r, hash, "s3", "us-east-1", at); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func code(err error) string {
+	if e, ok := err.(*Error); ok {
+		return e.Code
+	}
+	return ""
+}
+
+func TestVerifyHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		creds  aws.Credentials
+		at     time.Time
+		tamper func(*http.Request)
+		want   string
+	}{
+		{"ok simple", "/bucket/key", creds, now, nil, ""},
+		{"ok special chars", "/bucket/a%20b%2Bc%281%29%21/k%C3%A9?prefix=a%2Fb&x=1&x=0&empty=", creds, now, nil, ""},
+		{"ok subresource", "/bucket/key?uploads", creds, now, nil, ""},
+		{"wrong secret", "/bucket/key", aws.Credentials{AccessKeyID: "AKID", SecretAccessKey: "bad"}, now, nil, CodeSignatureDoesNotMatch},
+		{"wrong key id", "/bucket/key", aws.Credentials{AccessKeyID: "OTHER", SecretAccessKey: "secret"}, now, nil, CodeInvalidAccessKeyID},
+		{"skewed", "/bucket/key", creds, now.Add(-time.Hour), nil, CodeRequestTimeTooSkewed},
+		{"tampered path", "/bucket/key", creds, now, func(r *http.Request) { r.URL.Path = "/bucket/other" }, CodeSignatureDoesNotMatch},
+		{"tampered query", "/bucket/key?a=1", creds, now, func(r *http.Request) { r.URL.RawQuery = "a=2" }, CodeSignatureDoesNotMatch},
+		{"no auth", "/bucket/key", creds, now, func(r *http.Request) { r.Header.Del("Authorization") }, CodeAccessDenied},
+		{"streaming", "/bucket/key", creds, now, func(r *http.Request) { r.Header.Set("X-Amz-Content-Sha256", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD") }, CodeNotImplemented},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := signed(t, "GET", tc.target, "UNSIGNED-PAYLOAD", tc.creds, tc.at)
+			if tc.tamper != nil {
+				tc.tamper(r)
+			}
+			_, err := ver.Verify(r)
+			if code(err) != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyPresigned(t *testing.T) {
+	mk := func(at time.Time) *http.Request {
+		r := httptest.NewRequest("GET", "http://s3.local/bucket/key?X-Amz-Expires=60", nil)
+		s := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+		u, _, err := s.PresignHTTP(context.Background(), creds, r, "UNSIGNED-PAYLOAD", "s3", "us-east-1", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return httptest.NewRequest("GET", u, nil)
+	}
+	res, err := ver.Verify(mk(now))
+	if err != nil || !res.Presigned {
+		t.Fatalf("expected ok, got %v", err)
+	}
+	if _, err := ver.Verify(mk(now.Add(-time.Hour))); code(err) != CodeExpiredToken {
+		t.Fatalf("expected expired, got %v", err)
+	}
+	r := mk(now)
+	r.URL.Path = "/bucket/other"
+	if _, err := ver.Verify(r); code(err) != CodeSignatureDoesNotMatch {
+		t.Fatalf("expected mismatch, got %v", err)
+	}
+}

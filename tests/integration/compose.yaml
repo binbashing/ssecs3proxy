@@ -1,0 +1,44 @@
+services:
+  garage:
+    image: dxflrs/garage:v1.0.1
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+
+  proxy:
+    build:
+      context: ../..
+    depends_on:
+      - garage
+    ports:
+      - "18080:8080"
+      - "19090:9090"
+    environment:
+      SSECS3PROXY_KEY_BASE64: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+      SSECS3PROXY_PROXY_ACCESS_KEY_ID: proxyaccesskey
+      SSECS3PROXY_PROXY_SECRET_ACCESS_KEY: proxysecret
+      SSECS3PROXY_UPSTREAM_ENDPOINT: http://garage:3900
+      SSECS3PROXY_UPSTREAM_REGION: us-east-1
+      SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  client:
+    image: amazon/aws-cli:2.27.49
+    entrypoint: ["/bin/sh", "/tests/client-test.sh"]
+    volumes:
+      - ./client-test.sh:/tests/client-test.sh:ro
+    environment:
+      AWS_ACCESS_KEY_ID: proxyaccesskey
+      AWS_SECRET_ACCESS_KEY: proxysecret
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      PROXY_ENDPOINT: http://proxy:8080
+      GARAGE_ENDPOINT: http://garage:3900
+      UPSTREAM_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      UPSTREAM_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CUSTOMER_KEY_BASE64: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+volumes:
+  garage-meta:
+  garage-data:
