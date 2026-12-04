@@ -190,6 +190,66 @@ func TestExistingSSECModes(t *testing.T) {
 	}
 }
 
+func TestIndependentCopyAndDestinationInjection(t *testing.T) {
+	tests := []struct {
+		name, destKey, copyKey string
+		hdr                    map[string]string
+	}{
+		{"neither", "", "", nil},
+		{"destination only", "dest", "", map[string]string{hAlgo: "AES256", hKey: "dest", hKeyMD5: "dest-md5"}},
+		{"copy only", "", "src", map[string]string{hCopyAlgo: "AES256", hCopyKey: "src", hCopyKeyMD5: "src-md5"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			px, got, cfg := setup(t, config.ModePassthrough)
+			hdr := map[string]string{"X-Amz-Copy-Source": "/b/src"}
+			for k, v := range tc.hdr {
+				hdr[k] = v
+			}
+			resp := do(t, px.URL, "PUT", "/b/k", "", hdr, good)
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+			destKey := got.hdr.Get(hKey)
+			copyKey := got.hdr.Get(hCopyKey)
+			wantDest := cfg.KeyBase64
+			wantCopy := cfg.KeyBase64
+			if tc.destKey != "" {
+				wantDest = tc.destKey
+			}
+			if tc.copyKey != "" {
+				wantCopy = tc.copyKey
+			}
+			if tc.name == "neither" {
+				wantDest, wantCopy = cfg.KeyBase64, cfg.KeyBase64
+			}
+			if destKey != wantDest || copyKey != wantCopy {
+				t.Fatalf("got dest=%q copy=%q, want dest=%q copy=%q", destKey, copyKey, wantDest, wantCopy)
+			}
+		})
+	}
+}
+
+func TestMetricsAndReady(t *testing.T) {
+	m := NewMetrics()
+	m.observe("PutObject", 200, true, 25*time.Millisecond)
+	m.observe("", 500, false, 50*time.Millisecond)
+	rr := httptest.NewRecorder()
+	m.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rr.Body.String()
+	if !strings.Contains(body, "ssecs3proxy_requests_total") || !strings.Contains(body, "Unknown") {
+		t.Fatalf("unexpected metrics: %s", body)
+	}
+	ready := &Ready{}
+	if ready.Get() {
+		t.Fatal("ready should start false")
+	}
+	ready.Set(true)
+	if !ready.Get() {
+		t.Fatal("ready did not become true")
+	}
+}
+
 func TestVirtualHostedAndPresigned(t *testing.T) {
 	px, got, cfg := setup(t, config.ModePassthrough)
 	cfg.VirtualHostDomains = []string{"s3.test"}

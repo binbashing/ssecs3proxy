@@ -68,3 +68,19 @@ func TestSplitBucketKey(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationPath(t *testing.T) {
+	tests := []struct {
+		op   Operation
+		want string
+	}{
+		{Operation{}, "/"},
+		{Operation{Bucket: "b"}, "/b"},
+		{Operation{Bucket: "b", Key: "k/x"}, "/b/k/x"},
+	}
+	for _, tc := range tests {
+		if got := tc.op.Path(); got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
+	}
+}

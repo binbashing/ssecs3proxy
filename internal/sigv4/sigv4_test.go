@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +92,33 @@ func TestVerifyPresigned(t *testing.T) {
 	r.URL.Path = "/bucket/other"
 	if _, err := ver.Verify(r); code(err) != CodeSignatureDoesNotMatch {
 		t.Fatalf("expected mismatch, got %v", err)
+	}
+}
+
+func TestSigV4Helpers(t *testing.T) {
+	if !IsPresignParam("X-Amz-Credential") || IsPresignParam("prefix") {
+		t.Fatal("presign parameter detection mismatch")
+	}
+	if EncodePath("/bucket/a b/c+d") != "/bucket/a%20b/c%2Bd" {
+		t.Fatal("unexpected encoded path")
+	}
+	q := url.Values{"X-Amz-Signature": {"sig"}, "uploadId": {"u"}}
+	stripped := StripPresign(q)
+	if stripped.Get("X-Amz-Signature") != "" || stripped.Get("uploadId") != "u" {
+		t.Fatal("presign query was not stripped correctly")
+	}
+	if (&Error{Code: CodeAccessDenied, Message: "denied"}).Error() != "AccessDenied: denied" {
+		t.Fatal("unexpected error string")
+	}
+}
+
+func TestRejectUnsignedOperationHeader(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "http://s3.local/bucket/key", nil)
+	r.Header.Set("X-Amz-Copy-Source", "/bucket/source")
+	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-date"}, false); err == nil {
+		t.Fatal("unsigned copy-source header should be rejected")
+	}
+	if err := rejectUnsignedOperationHeaders(r, []string{"host", "x-amz-copy-source"}, false); err != nil {
+		t.Fatal("signed copy-source header should be accepted")
 	}
 }
