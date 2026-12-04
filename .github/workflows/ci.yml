@@ -11,7 +11,25 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -race ./...
+      - name: Test and collect coverage
+        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Generate coverage report
+        run: |
+          go tool cover -html=coverage.out -o coverage.html
+          coverage=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
+          echo "## Code coverage: ${coverage}%" >> "$GITHUB_STEP_SUMMARY"
+          if ! awk -v coverage="$coverage" 'BEGIN { exit !(coverage >= 80) }'; then
+            echo "Coverage ${coverage}% is below the required 80%" >&2
+            exit 1
+          fi
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-code-coverage
+          path: |
+            coverage.out
+            coverage.html
 
   garage-integration:
     runs-on: ubuntu-latest
