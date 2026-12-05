@@ -22,19 +22,26 @@ const (
 	unsignedPay = "UNSIGNED-PAYLOAD"
 )
 
-// Error codes mirroring S3 error codes.
 const (
-	CodeAccessDenied          = "AccessDenied"
+	// CodeAccessDenied indicates that authentication or authorization failed.
+	CodeAccessDenied = "AccessDenied"
+	// CodeSignatureDoesNotMatch indicates that SigV4 verification failed.
 	CodeSignatureDoesNotMatch = "SignatureDoesNotMatch"
-	CodeInvalidAccessKeyID    = "InvalidAccessKeyId"
-	CodeNotImplemented        = "NotImplemented"
-	CodeRequestTimeTooSkewed  = "RequestTimeTooSkewed"
-	CodeExpiredToken          = "ExpiredToken"
+	// CodeInvalidAccessKeyID indicates that the request uses an unknown access key.
+	CodeInvalidAccessKeyID = "InvalidAccessKeyId"
+	// CodeNotImplemented indicates that the request uses an unsupported feature.
+	CodeNotImplemented = "NotImplemented"
+	// CodeRequestTimeTooSkewed indicates that the request timestamp is outside the allowed window.
+	CodeRequestTimeTooSkewed = "RequestTimeTooSkewed"
+	// CodeExpiredToken indicates that a presigned request has expired.
+	CodeExpiredToken = "ExpiredToken"
 )
 
 // Error is a verification failure carrying an S3 error code.
 type Error struct {
-	Code    string
+	// Code is the S3-compatible error code.
+	Code string
+	// Message describes why verification failed.
 	Message string
 }
 
@@ -44,23 +51,28 @@ func fail(code, msg string) *Error { return &Error{Code: code, Message: msg} }
 
 // Verifier checks requests against a single credential pair.
 type Verifier struct {
-	AccessKeyID     string
+	// AccessKeyID is the only client access key accepted by this verifier.
+	AccessKeyID string
+	// SecretAccessKey is the secret used to derive the SigV4 signing key.
 	SecretAccessKey string
-	Now             func() time.Time
+	// Now overrides the clock for deterministic verification tests.
+	Now func() time.Time
 }
 
 // Result describes a successfully verified request.
 type Result struct {
-	Presigned   bool
+	// Presigned indicates authentication used query parameters.
+	Presigned bool
+	// PayloadHash is the authenticated payload marker or SHA-256 value.
 	PayloadHash string
 }
 
 // IsPresignParam reports whether the query parameter belongs to a presigned URL.
 func IsPresignParam(name string) bool {
-	return strings.HasPrefix(strings.ToLower(name), "x-amz-") && presignParams[strings.ToLower(name)]
+	return strings.HasPrefix(strings.ToLower(name), "x-amz-") && _presignParams[strings.ToLower(name)]
 }
 
-var presignParams = map[string]bool{
+var _presignParams = map[string]bool{
 	"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true,
 	"x-amz-expires": true, "x-amz-signedheaders": true, "x-amz-signature": true,
 	"x-amz-security-token": true,
@@ -155,17 +167,8 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 		}
 	}
 
-	if !presigned {
-		for _, name := range strings.Split(signedHeaders, ";") {
-			name = strings.ToLower(strings.TrimSpace(name))
-			if name == "" {
-				continue
-			}
-		}
-	}
-
 	signed := strings.Split(signedHeaders, ";")
-	if err := rejectUnsignedOperationHeaders(r, signed, presigned); err != nil {
+	if err := rejectUnsignedOperationHeaders(r, signed); err != nil {
 		return nil, err
 	}
 
@@ -186,26 +189,20 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	return &Result{Presigned: presigned, PayloadHash: payloadHash}, nil
 }
 
-func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned bool) error {
+func rejectUnsignedOperationHeaders(r *http.Request, signed []string) error {
 	signedSet := make(map[string]bool, len(signed))
 	for _, name := range signed {
 		signedSet[strings.ToLower(strings.TrimSpace(name))] = true
 	}
-	operationHeaders := map[string]bool{
-		"x-amz-copy-source": true,
-		"x-amz-server-side-encryption-customer-algorithm":             true,
-		"x-amz-server-side-encryption-customer-key":                   true,
-		"x-amz-server-side-encryption-customer-key-md5":               true,
-		"x-amz-copy-source-server-side-encryption-customer-algorithm": true,
-		"x-amz-copy-source-server-side-encryption-customer-key":       true,
-		"x-amz-copy-source-server-side-encryption-customer-key-md5":   true,
-		"x-amz-metadata-directive":                                    true,
-		"x-amz-tagging":                                               true,
-		"x-amz-acl":                                                   true,
-	}
 	for name := range r.Header {
 		lower := strings.ToLower(name)
-		if operationHeaders[lower] && !signedSet[lower] {
+		if !strings.HasPrefix(lower, "x-amz-") || lower == "x-amz-trace-id" {
+			continue
+		}
+		if _presignParams[lower] || lower == "x-amz-date" || lower == "x-amz-security-token" || lower == "x-amz-content-sha256" {
+			continue
+		}
+		if !signedSet[lower] {
 			return fail(CodeAccessDenied, "unsigned operation-affecting x-amz header: "+name)
 		}
 	}
@@ -215,11 +212,13 @@ func rejectUnsignedOperationHeaders(r *http.Request, signed []string, presigned 
 func canonicalRequest(r *http.Request, signed []string, payloadHash string, presigned bool) (string, error) {
 	var hb strings.Builder
 	hasHost := false
+	normalizedSigned := make([]string, len(signed))
 	for i, name := range signed {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" || (i > 0 && name < strings.ToLower(signed[i-1])) {
+		if name == "" || (i > 0 && name <= normalizedSigned[i-1]) {
 			return "", fail(CodeAccessDenied, "malformed signed headers")
 		}
+		normalizedSigned[i] = name
 		var val string
 		if name == "host" {
 			hasHost = true
@@ -229,10 +228,11 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 			if len(vals) == 0 {
 				return "", fail(CodeAccessDenied, "signed header missing: "+name)
 			}
+			normalizedVals := make([]string, len(vals))
 			for j := range vals {
-				vals[j] = strings.Join(strings.Fields(vals[j]), " ")
+				normalizedVals[j] = strings.Join(strings.Fields(vals[j]), " ")
 			}
-			val = strings.Join(vals, ",")
+			val = strings.Join(normalizedVals, ",")
 		}
 		hb.WriteString(name + ":" + val + "\n")
 	}
@@ -252,6 +252,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		}
 	}
 	pairs = make([]string, len(encoded))
+	// SigV4 orders the encoded parameter name first, then its encoded value.
 	sort.Slice(encoded, func(i, j int) bool {
 		if encoded[i].key != encoded[j].key {
 			return encoded[i].key < encoded[j].key
@@ -262,6 +263,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		pairs[i] = encoded[i].key + "=" + encoded[i].value
 	}
 
+	// URL.Path is decoded; EscapedPath preserves encoded slashes and other escapes.
 	path := r.URL.EscapedPath()
 	if path == "" {
 		path = "/"
@@ -271,7 +273,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		path,
 		strings.Join(pairs, "&"),
 		hb.String(),
-		strings.Join(signed, ";"),
+		strings.Join(normalizedSigned, ";"),
 		payloadHash,
 	}, "\n"), nil
 }

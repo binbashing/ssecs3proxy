@@ -3,8 +3,17 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,6 +39,30 @@ func run() int {
 	}
 	log := slog.New(h)
 
+	var tlsConfig *tls.Config
+	switch {
+	case cfg.TLSSelfSigned:
+		certificate, certErr := newSelfSignedCertificate(time.Now())
+		if certErr != nil {
+			log.Error("TLS certificate generation failed", "error", certErr)
+			return 1
+		}
+		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+		}
+	case cfg.TLSCertFile != "":
+		certificate, certErr := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if certErr != nil {
+			log.Error("TLS certificate load failed", "error", certErr)
+			return 1
+		}
+		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+		}
+	}
+
 	p := proxy.New(cfg, log, nil)
 	ready := &proxy.Ready{}
 
@@ -50,12 +83,29 @@ func run() int {
 		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second},
 		{Addr: cfg.AdminAddr, Handler: admin, ReadHeaderTimeout: 10 * time.Second},
 	}
-	errc := make(chan error, len(servers))
+
+	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
-		go func() {
-			log.Info("listening", "addr", s.Addr)
-			errc <- s.ListenAndServe()
-		}()
+		ln, listenErr := newListener(s.Addr, tlsConfig)
+		if listenErr != nil {
+			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
+			for _, opened := range listeners {
+				if closeErr := opened.Close(); closeErr != nil {
+					log.Error("listener close failed", "addr", opened.Addr().String(), "error", closeErr)
+				}
+			}
+			return 1
+		}
+		listeners = append(listeners, ln)
+	}
+
+	errc := make(chan error, len(servers))
+	for i, s := range servers {
+		ln := listeners[i]
+		go func(s *http.Server, ln net.Listener) {
+			log.Info("listening", "addr", ln.Addr().String())
+			errc <- s.Serve(ln)
+		}(s, ln)
 	}
 	ready.Set(true)
 
@@ -67,7 +117,7 @@ func run() int {
 		log.Info("shutting down")
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Error("server failed", "error", err.Error())
+			log.Error("server failed", "error", err)
 			exitCode = 1
 		}
 	}
@@ -75,7 +125,48 @@ func run() int {
 	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, s := range servers {
-		_ = s.Shutdown(sctx)
+		if err := s.Shutdown(sctx); err != nil {
+			log.Error("server shutdown failed", "addr", s.Addr, "error", err)
+			exitCode = 1
+		}
 	}
 	return exitCode
+}
+
+func newListener(addr string, tlsConfig *tls.Config) (net.Listener, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig == nil {
+		return listener, nil
+	}
+	return tls.NewListener(listener, tlsConfig), nil
+}
+
+func newSelfSignedCertificate(now time.Time) (tls.Certificate, error) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("generate private key: %w", err)
+	}
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("generate certificate serial: %w", err)
+	}
+	template := x509.Certificate{
+		SerialNumber:          serialNumber,
+		Subject:               pkix.Name{CommonName: "ssecs3proxy self-signed"},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost", "ssecs3proxy"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+	certificateDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("create self-signed certificate: %w", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{certificateDER}, PrivateKey: privateKey}, nil
 }

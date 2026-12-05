@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"os"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,89 @@ func TestKeyNotLeakedInError(t *testing.T) {
 	_, err := LoadFrom(env(m))
 	if err == nil || strings.Contains(err.Error(), "c2VjcmV0") {
 		t.Fatalf("bad error: %v", err)
+	}
+}
+
+func TestKeyFileAndLogOptions(t *testing.T) {
+	key := make([]byte, 32)
+	path := t.TempDir() + "/key.b64"
+	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := base()
+	delete(m, "SSECS3PROXY_KEY_BASE64")
+	m["SSECS3PROXY_KEY_FILE"] = path
+	m["SSECS3PROXY_LOG_FORMAT"] = "text"
+	m["SSECS3PROXY_LOG_LEVEL"] = "debug"
+	m["SSECS3PROXY_ENABLE_METRICS"] = "false"
+	m["SSECS3PROXY_VIRTUAL_HOST_DOMAINS"] = "s3.example.com, , storage.example.com"
+	c, err := LoadFrom(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LogFormat != "text" || c.EnableMetrics || len(c.VirtualHostDomains) != 2 {
+		t.Fatalf("unexpected config %+v", c)
+	}
+}
+
+func TestKeyFileErrors(t *testing.T) {
+	m := base()
+	delete(m, "SSECS3PROXY_KEY_BASE64")
+	m["SSECS3PROXY_KEY_FILE"] = "/does/not/exist"
+	if _, err := LoadFrom(env(m)); err == nil {
+		t.Fatal("expected missing key file error")
+	}
+	m = base()
+	m["SSECS3PROXY_KEY_FILE"] = "/tmp/key"
+	if _, err := LoadFrom(env(m)); err == nil {
+		t.Fatal("expected mutually exclusive key settings error")
+	}
+	m = base()
+	m["SSECS3PROXY_LOG_FORMAT"] = "xml"
+	m["SSECS3PROXY_LOG_LEVEL"] = "invalid"
+	if _, err := LoadFrom(env(m)); err == nil {
+		t.Fatal("expected log errors")
+	}
+}
+
+func TestTLSCertificateConfiguration(t *testing.T) {
+	missingKey := base()
+	missingKey["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/server.crt"
+	if _, err := LoadFrom(env(missingKey)); err == nil {
+		t.Fatal("expected error when TLS certificate has no key")
+	}
+
+	missingCertificate := base()
+	missingCertificate["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/server.key"
+	if _, err := LoadFrom(env(missingCertificate)); err == nil {
+		t.Fatal("expected error when TLS key has no certificate")
+	}
+
+	invalidPair := base()
+	invalidPair["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/missing-server.crt"
+	invalidPair["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/missing-server.key"
+	if _, err := LoadFrom(env(invalidPair)); err == nil {
+		t.Fatal("expected error for invalid TLS certificate pair")
+	}
+
+	selfSigned := base()
+	selfSigned["SSECS3PROXY_TLS_SELF_SIGNED"] = "true"
+	cfg, err := LoadFrom(env(selfSigned))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.TLSSelfSigned {
+		t.Fatal("expected generated self-signed TLS to be enabled")
+	}
+	selfSigned["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/server.crt"
+	selfSigned["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/server.key"
+	if _, err := LoadFrom(env(selfSigned)); err == nil {
+		t.Fatal("expected self-signed and file-based TLS to be mutually exclusive")
+	}
+
+	invalidValue := base()
+	invalidValue["SSECS3PROXY_TLS_SELF_SIGNED"] = "enabled"
+	if _, err := LoadFrom(env(invalidValue)); err == nil {
+		t.Fatal("expected invalid TLS_SELF_SIGNED boolean to fail")
 	}
 }

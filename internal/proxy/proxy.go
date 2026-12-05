@@ -6,17 +6,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-
 	"github.com/binbashing/ssecs3proxy/internal/config"
 	"github.com/binbashing/ssecs3proxy/internal/s3op"
 	"github.com/binbashing/ssecs3proxy/internal/sigv4"
@@ -30,8 +31,6 @@ const (
 	hCopyKey    = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key"
 	hCopyKeyMD5 = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key-Md5"
 )
-
-var ssecHeaders = []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5}
 
 type ctxKey struct{}
 
@@ -52,7 +51,8 @@ type Proxy struct {
 	signer   *v4.Signer
 	creds    aws.Credentials
 	rp       *httputil.ReverseProxy
-	Metrics  *Metrics
+	// Metrics exposes request counters and duration totals to the admin handler.
+	Metrics *Metrics
 }
 
 // New builds a Proxy. transport may be nil for a default transport.
@@ -121,12 +121,16 @@ func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
+	// Classify before authentication so rejected requests retain operation context in logs.
 	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
 	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
 
 	res, err := p.verifier.Verify(r)
 	if err != nil {
-		se := err.(*sigv4.Error)
+		var se *sigv4.Error
+		if !errors.As(err, &se) {
+			se = &sigv4.Error{Code: sigv4.CodeAccessDenied, Message: err.Error()}
+		}
 		status := http.StatusForbidden
 		if se.Code == sigv4.CodeNotImplemented {
 			status = http.StatusNotImplemented
@@ -165,6 +169,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 }
 
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
+	// The inbound signature is verified before this hook; the upstream request is signed anew.
 	info := pr.In.Context().Value(ctxKey{}).(*reqInfo)
 	out := pr.Out
 	ep := p.cfg.UpstreamEndpoint
@@ -188,12 +193,32 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	if info.presign {
 		q = sigv4.StripPresign(q)
 	}
+	type encodedPair struct{ key, value string }
+	encoded := make([]encodedPair, 0)
+	for key, values := range q {
+		for _, value := range values {
+			encoded = append(encoded, encodedPair{
+				key: sigv4.URIEncode(key, true), value: sigv4.URIEncode(value, true),
+			})
+		}
+	}
+	sort.Slice(encoded, func(i, j int) bool {
+		if encoded[i].key != encoded[j].key {
+			return encoded[i].key < encoded[j].key
+		}
+		return encoded[i].value < encoded[j].value
+	})
+	rawQuery := make([]string, len(encoded))
+	for i, pair := range encoded {
+		rawQuery[i] = pair.key + "=" + pair.value
+	}
+	encodedPath := sigv4.EncodePath(path)
 	out.URL = &url.URL{
 		Scheme:   ep.Scheme,
 		Host:     ep.Host,
 		Path:     strings.TrimSuffix(ep.Path, "/") + path,
-		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + sigv4.EncodePath(path),
-		RawQuery: q.Encode(),
+		RawPath:  strings.TrimSuffix(ep.EscapedPath(), "/") + encodedPath,
+		RawQuery: strings.Join(rawQuery, "&"),
 	}
 	out.Host = ep.Host
 	payloadHash := info.payloadHash
@@ -203,8 +228,23 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	out.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	out.Header.Del("Accept-Encoding")
 
+	// Garage and aws-sdk-go-v2 disagree on repeated whitespace in
+	// canonicalized x-amz-meta-* values. Normalize the outbound clone (not pr.In)
+	// so the upstream signature and on-wire value match SigV4 canonicalization.
+	for name, values := range out.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
+			for i := range values {
+				values[i] = strings.Join(strings.Fields(values[i]), " ")
+			}
+			out.Header[name] = values
+		}
+	}
+
 	if err := p.signer.SignHTTP(out.Context(), p.creds, out, payloadHash, "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
 		p.log.Error("signing failed", "error", err.Error())
+		ctx, cancel := context.WithCancel(out.Context())
+		cancel()
+		*out = *out.WithContext(ctx)
 	}
 }
 
@@ -217,6 +257,7 @@ type s3Error struct {
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	// Error responses are best-effort because a disconnected client cannot receive write failures.
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	w.Header().Set("Content-Type", "application/xml")
@@ -225,8 +266,13 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg st
 	_ = xml.NewEncoder(w).Encode(s3Error{Code: code, Message: msg, Resource: r.URL.Path, RequestID: hex.EncodeToString(id)})
 }
 
-// Ready is a toggleable readiness flag for the admin server.
-type Ready struct{ v atomic.Bool }
+// Ready reports whether the proxy can accept requests.
+type Ready struct {
+	v atomic.Bool
+}
 
+// Set updates the readiness state.
 func (r *Ready) Set(b bool) { r.v.Store(b) }
-func (r *Ready) Get() bool  { return r.v.Load() }
+
+// Get returns the current readiness state.
+func (r *Ready) Get() bool { return r.v.Load() }

@@ -33,6 +33,9 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 |---|---|---|
 | `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
 | `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Admin listener (`/healthz`, `/readyz`, `/metrics`) |
+| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary), `true` (Docker image) | Generate an ephemeral self-signed certificate for local/container use; set `false` when supplying cert files |
+| `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` to serve HTTPS on both listeners |
+| `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE`; TLS 1.2 or newer is required |
 | `SSECS3PROXY_KEY_BASE64` | – | Base64 of the 32-byte AES-256 key (one of this or `KEY_FILE`) |
 | `SSECS3PROXY_KEY_FILE` | – | File containing the base64 key (e.g. a mounted Secret) |
 | `SSECS3PROXY_PROXY_ACCESS_KEY_ID` | – | Access key clients must sign with |
@@ -48,6 +51,12 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 
 The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
 are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
+When TLS certificate files are set, the S3 and admin listeners serve HTTPS with that certificate.
+Otherwise, `TLS_SELF_SIGNED=true` generates an ephemeral certificate at process startup. The Docker
+image enables this by default; running the binary directly remains HTTP unless TLS is configured.
+The generated certificate covers `localhost`, `ssecs3proxy`, and loopback addresses. It is intended
+for local/testing use, is regenerated on restart, and is not trusted automatically by clients. Use a
+trusted certificate for production or clients that require normal certificate verification.
 
 Container images are published to Docker Hub on merges to `main`:
 
@@ -61,7 +70,20 @@ publishes the exact tag name and updates `latest` on Docker Hub. For example,
 `binbashing/ssecs3proxy:latest`.
 
 Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
-(respond 501); clients should send `UNSIGNED-PAYLOAD` (over TLS) or a regular payload hash.
+(respond 501). AWS CLI and SDK clients should use regular hashed payloads or set
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` (and optionally
+`AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`) to avoid `STREAMING-UNSIGNED-PAYLOAD-TRAILER`.
+
+## Streaming uploads
+
+When using AWS CLI or AWS SDK v2, prefer:
+
+```sh
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+```
+
+This keeps uploads on the regular payload signature path currently supported by the proxy.
 
 ## Run
 
@@ -70,21 +92,33 @@ openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your 
 docker compose up --build                # local test against MinIO
 ```
 
-## Garage integration test
+The Docker image serves HTTPS on both published ports by default. For local testing with its
+self-signed certificate, use `curl -k https://localhost:9090/readyz` or AWS CLI with
+`--no-verify-ssl --endpoint-url https://localhost:8080`. Mount trusted certificate files and set
+`SSECS3PROXY_TLS_CERT_FILE` / `SSECS3PROXY_TLS_KEY_FILE` to replace the generated certificate.
+When using custom certificate files in Docker, also set `SSECS3PROXY_TLS_SELF_SIGNED=false`.
 
-The opt-in integration test starts a disposable single-node `dxflrs/garage` container and the
-proxy, then uses AWS CLI v2 to create a bucket and exercise put, head, list, get and delete through
-the proxy. The client does not send SSE-C headers; the test also verifies that the object is
-encrypted in Garage and can be read directly only when the test key is supplied.
+## Garage integration tests
 
-Requirements: Docker with Compose, `curl`, and permission to build/run containers.
+The opt-in integration suite uses Testcontainers and `aws-sdk-go-v2` to start a disposable
+`dxflrs/garage:v2.6.0` container and run the Go proxy in-process. Tests run in parallel against
+unique buckets and cover PUT/HEAD/GET/list, CopyObject, multipart operations, UploadPartCopy,
+range and metadata requests, special-character keys, presigned URLs, bad credentials, PASSTHROUGH
+SSE-C, batch/single deletes, and direct Garage encryption checks.
+
+Requirements: Docker and Go.
 
 ```sh
-sh tests/integration/run.sh
+go test -v -race -tags=integration ./...
 ```
 
-The script provisions a temporary Garage layout and credentials, builds the proxy image, and
-removes its containers and volumes when finished. CI runs this as a separate job.
+Unit tests remain the default:
+
+```sh
+go test ./...
+```
+
+See [`tests/integration/README.md`](tests/integration/README.md) for harness details and coverage.
 
 ## Kubernetes
 
