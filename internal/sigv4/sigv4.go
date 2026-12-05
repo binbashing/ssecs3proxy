@@ -22,19 +22,26 @@ const (
 	unsignedPay = "UNSIGNED-PAYLOAD"
 )
 
-// Error codes mirroring S3 error codes.
 const (
-	CodeAccessDenied          = "AccessDenied"
+	// CodeAccessDenied indicates that authentication or authorization failed.
+	CodeAccessDenied = "AccessDenied"
+	// CodeSignatureDoesNotMatch indicates that SigV4 verification failed.
 	CodeSignatureDoesNotMatch = "SignatureDoesNotMatch"
-	CodeInvalidAccessKeyID    = "InvalidAccessKeyId"
-	CodeNotImplemented        = "NotImplemented"
-	CodeRequestTimeTooSkewed  = "RequestTimeTooSkewed"
-	CodeExpiredToken          = "ExpiredToken"
+	// CodeInvalidAccessKeyID indicates that the request uses an unknown access key.
+	CodeInvalidAccessKeyID = "InvalidAccessKeyId"
+	// CodeNotImplemented indicates that the request uses an unsupported feature.
+	CodeNotImplemented = "NotImplemented"
+	// CodeRequestTimeTooSkewed indicates that the request timestamp is outside the allowed window.
+	CodeRequestTimeTooSkewed = "RequestTimeTooSkewed"
+	// CodeExpiredToken indicates that a presigned request has expired.
+	CodeExpiredToken = "ExpiredToken"
 )
 
 // Error is a verification failure carrying an S3 error code.
 type Error struct {
-	Code    string
+	// Code is the S3-compatible error code.
+	Code string
+	// Message describes why verification failed.
 	Message string
 }
 
@@ -44,14 +51,19 @@ func fail(code, msg string) *Error { return &Error{Code: code, Message: msg} }
 
 // Verifier checks requests against a single credential pair.
 type Verifier struct {
-	AccessKeyID     string
+	// AccessKeyID is the only client access key accepted by this verifier.
+	AccessKeyID string
+	// SecretAccessKey is the secret used to derive the SigV4 signing key.
 	SecretAccessKey string
-	Now             func() time.Time
+	// Now overrides the clock for deterministic verification tests.
+	Now func() time.Time
 }
 
 // Result describes a successfully verified request.
 type Result struct {
-	Presigned   bool
+	// Presigned indicates authentication used query parameters.
+	Presigned bool
+	// PayloadHash is the authenticated payload marker or SHA-256 value.
 	PayloadHash string
 }
 
@@ -240,6 +252,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		}
 	}
 	pairs = make([]string, len(encoded))
+	// SigV4 orders the encoded parameter name first, then its encoded value.
 	sort.Slice(encoded, func(i, j int) bool {
 		if encoded[i].key != encoded[j].key {
 			return encoded[i].key < encoded[j].key
@@ -250,6 +263,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		pairs[i] = encoded[i].key + "=" + encoded[i].value
 	}
 
+	// URL.Path is decoded; EscapedPath preserves encoded slashes and other escapes.
 	path := r.URL.EscapedPath()
 	if path == "" {
 		path = "/"

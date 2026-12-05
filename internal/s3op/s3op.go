@@ -7,40 +7,64 @@ import (
 	"strings"
 )
 
-// Operation names.
 const (
-	ListBuckets             = "ListBuckets"
-	HeadBucket              = "HeadBucket"
-	CreateBucket            = "CreateBucket"
-	DeleteBucket            = "DeleteBucket"
-	ListObjects             = "ListObjects"
-	ListObjectsV2           = "ListObjectsV2"
-	ListMultipartUploads    = "ListMultipartUploads"
-	DeleteObjects           = "DeleteObjects"
-	BucketSubresource       = "BucketSubresource"
-	PutObject               = "PutObject"
-	GetObject               = "GetObject"
-	HeadObject              = "HeadObject"
-	DeleteObject            = "DeleteObject"
-	CopyObject              = "CopyObject"
-	CreateMultipartUpload   = "CreateMultipartUpload"
-	UploadPart              = "UploadPart"
-	UploadPartCopy          = "UploadPartCopy"
-	ListParts               = "ListParts"
+	// ListBuckets is the operation that lists all buckets.
+	ListBuckets = "ListBuckets"
+	// HeadBucket is the operation that retrieves bucket metadata.
+	HeadBucket = "HeadBucket"
+	// CreateBucket is the operation that creates a bucket.
+	CreateBucket = "CreateBucket"
+	// DeleteBucket is the operation that deletes a bucket.
+	DeleteBucket = "DeleteBucket"
+	// ListObjects is the legacy operation that lists bucket objects.
+	ListObjects = "ListObjects"
+	// ListObjectsV2 is the current operation that lists bucket objects.
+	ListObjectsV2 = "ListObjectsV2"
+	// ListMultipartUploads lists active multipart uploads in a bucket.
+	ListMultipartUploads = "ListMultipartUploads"
+	// DeleteObjects deletes multiple objects in one request.
+	DeleteObjects = "DeleteObjects"
+	// BucketSubresource identifies operations on bucket configuration.
+	BucketSubresource = "BucketSubresource"
+	// PutObject stores a new object.
+	PutObject = "PutObject"
+	// GetObject retrieves an object.
+	GetObject = "GetObject"
+	// HeadObject retrieves object metadata without its body.
+	HeadObject = "HeadObject"
+	// DeleteObject deletes one object.
+	DeleteObject = "DeleteObject"
+	// CopyObject copies an existing object to a destination key.
+	CopyObject = "CopyObject"
+	// CreateMultipartUpload starts a multipart upload.
+	CreateMultipartUpload = "CreateMultipartUpload"
+	// UploadPart uploads one part of a multipart upload.
+	UploadPart = "UploadPart"
+	// UploadPartCopy copies a source object range as a multipart part.
+	UploadPartCopy = "UploadPartCopy"
+	// ListParts lists uploaded parts for a multipart upload.
+	ListParts = "ListParts"
+	// CompleteMultipartUpload completes a multipart upload.
 	CompleteMultipartUpload = "CompleteMultipartUpload"
-	AbortMultipartUpload    = "AbortMultipartUpload"
-	ObjectSubresource       = "ObjectSubresource"
-	Unknown                 = "Unknown"
+	// AbortMultipartUpload cancels a multipart upload.
+	AbortMultipartUpload = "AbortMultipartUpload"
+	// ObjectSubresource identifies operations on object configuration or metadata.
+	ObjectSubresource = "ObjectSubresource"
+	// Unknown identifies an unclassified S3 operation.
+	Unknown = "Unknown"
 )
 
 // Operation is a classified S3 request.
 type Operation struct {
-	Name   string
+	// Name is the classified S3 operation name.
+	Name string
+	// Bucket is the request bucket, if present.
 	Bucket string
-	Key    string
-	// InjectSSEC is true when SSE-C headers must be added.
+	// Key is the request object key, if present.
+	Key string
+	// InjectSSEC indicates that destination SSE-C headers are required.
 	InjectSSEC bool
-	// InjectCopySource is true when copy-source SSE-C headers must be added too.
+	// InjectCopySource indicates that copy-source SSE-C headers are required.
 	InjectCopySource bool
 }
 

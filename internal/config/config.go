@@ -16,33 +16,50 @@ import (
 type ExistingSSECMode string
 
 const (
+	// ModePassthrough preserves client-supplied SSE-C headers and injects only missing headers.
 	ModePassthrough ExistingSSECMode = "PASSTHROUGH"
-	ModeEnforce     ExistingSSECMode = "ENFORCE"
+	// ModeEnforce rejects requests containing client-supplied SSE-C headers.
+	ModeEnforce ExistingSSECMode = "ENFORCE"
 )
 
 // Config is the full proxy configuration.
 type Config struct {
+	// ListenAddr is the address for the S3 proxy listener.
 	ListenAddr string
-	AdminAddr  string
-	LogLevel   slog.Level
-	LogFormat  string
+	// AdminAddr is the address for health, readiness, and metrics endpoints.
+	AdminAddr string
+	// LogLevel is the minimum level written to the configured logger.
+	LogLevel slog.Level
+	// LogFormat selects JSON or text output.
+	LogFormat string
 
-	ProxyAccessKeyID     string
+	// ProxyAccessKeyID is the access key clients use to authenticate to the proxy.
+	ProxyAccessKeyID string
+	// ProxySecretAccessKey is the secret paired with ProxyAccessKeyID.
 	ProxySecretAccessKey string
 	// VirtualHostDomains are base domains for virtual-hosted-style requests.
 	VirtualHostDomains []string
 
-	UpstreamEndpoint        *url.URL
-	UpstreamRegion          string
-	UpstreamAccessKeyID     string
+	// UpstreamEndpoint is the S3-compatible backend URL.
+	UpstreamEndpoint *url.URL
+	// UpstreamRegion is the SigV4 region used for backend requests.
+	UpstreamRegion string
+	// UpstreamAccessKeyID is the credential used to sign backend requests.
+	UpstreamAccessKeyID string
+	// UpstreamSecretAccessKey is the secret paired with UpstreamAccessKeyID.
 	UpstreamSecretAccessKey string
 
-	Key       []byte
-	KeyBase64 string // base64 of the raw key, for the SSE-C key header
-	KeyMD5    string // base64 of MD5(key)
+	// Key contains the raw 32-byte AES-256 customer key.
+	Key []byte
+	// KeyBase64 is the standard-base64 encoding sent in SSE-C key headers.
+	KeyBase64 string
+	// KeyMD5 is the standard-base64 MD5 digest required by SSE-C headers.
+	KeyMD5 string
 
+	// ExistingSSECMode controls how client-supplied SSE-C headers are handled.
 	ExistingSSECMode ExistingSSECMode
-	EnableMetrics    bool
+	// EnableMetrics controls registration of the Prometheus metrics endpoint.
+	EnableMetrics bool
 }
 
 // Load reads configuration using os.Getenv.

@@ -76,6 +76,8 @@ func TestMain(m *testing.M) {
 	os.Exit(runIntegrationTests(m))
 }
 
+// runIntegrationTests owns the shared Garage/proxy lifecycle so setup failures
+// and test completion both pass through the same cleanup path.
 func runIntegrationTests(m *testing.M) int {
 	cleanup, err := setupIntegration()
 	if err != nil {

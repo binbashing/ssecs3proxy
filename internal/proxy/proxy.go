@@ -51,7 +51,8 @@ type Proxy struct {
 	signer   *v4.Signer
 	creds    aws.Credentials
 	rp       *httputil.ReverseProxy
-	Metrics  *Metrics
+	// Metrics exposes request counters and duration totals to the admin handler.
+	Metrics *Metrics
 }
 
 // New builds a Proxy. transport may be nil for a default transport.
@@ -120,6 +121,7 @@ func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
+	// Classify before authentication so rejected requests retain operation context in logs.
 	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
 	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
 
@@ -167,6 +169,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 }
 
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
+	// The inbound signature is verified before this hook; the upstream request is signed anew.
 	info := pr.In.Context().Value(ctxKey{}).(*reqInfo)
 	out := pr.Out
 	ep := p.cfg.UpstreamEndpoint
@@ -254,6 +257,7 @@ type s3Error struct {
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	// Error responses are best-effort because a disconnected client cannot receive write failures.
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	w.Header().Set("Content-Type", "application/xml")
@@ -262,8 +266,13 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg st
 	_ = xml.NewEncoder(w).Encode(s3Error{Code: code, Message: msg, Resource: r.URL.Path, RequestID: hex.EncodeToString(id)})
 }
 
-// Ready is a toggleable readiness flag for the admin server.
-type Ready struct{ v atomic.Bool }
+// Ready reports whether the proxy can accept requests.
+type Ready struct {
+	v atomic.Bool
+}
 
+// Set updates the readiness state.
 func (r *Ready) Set(b bool) { r.v.Store(b) }
-func (r *Ready) Get() bool  { return r.v.Load() }
+
+// Get returns the current readiness state.
+func (r *Ready) Get() bool { return r.v.Load() }
