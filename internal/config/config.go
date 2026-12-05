@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -33,6 +34,8 @@ type Config struct {
 	TLSCertFile string
 	// TLSKeyFile is the PEM private key paired with TLSCertFile.
 	TLSKeyFile string
+	// TLSSelfSigned enables a generated, process-local certificate when cert files are absent.
+	TLSSelfSigned bool
 	// LogLevel is the minimum level written to the configured logger.
 	LogLevel slog.Level
 	// LogFormat selects JSON or text output.
@@ -94,8 +97,15 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 	}
 
 	var errs []error
+	if selfSigned, err := strconv.ParseBool(get("TLS_SELF_SIGNED", "false")); err != nil {
+		errs = append(errs, fmt.Errorf("invalid SSECS3PROXY_TLS_SELF_SIGNED: %w", err))
+	} else {
+		c.TLSSelfSigned = selfSigned
+	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		errs = append(errs, errors.New("SSECS3PROXY_TLS_CERT_FILE and SSECS3PROXY_TLS_KEY_FILE must be set together"))
+	} else if c.TLSSelfSigned && c.TLSCertFile != "" {
+		errs = append(errs, errors.New("SSECS3PROXY_TLS_SELF_SIGNED cannot be combined with TLS certificate files"))
 	} else if c.TLSCertFile != "" {
 		if _, err := tls.LoadX509KeyPair(c.TLSCertFile, c.TLSKeyFile); err != nil {
 			errs = append(errs, fmt.Errorf("loading TLS certificate pair: %w", err))

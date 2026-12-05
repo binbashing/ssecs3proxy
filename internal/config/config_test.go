@@ -123,4 +123,25 @@ func TestTLSCertificateConfiguration(t *testing.T) {
 	if _, err := LoadFrom(env(invalidPair)); err == nil {
 		t.Fatal("expected error for invalid TLS certificate pair")
 	}
+
+	selfSigned := base()
+	selfSigned["SSECS3PROXY_TLS_SELF_SIGNED"] = "true"
+	cfg, err := LoadFrom(env(selfSigned))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.TLSSelfSigned {
+		t.Fatal("expected generated self-signed TLS to be enabled")
+	}
+	selfSigned["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/server.crt"
+	selfSigned["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/server.key"
+	if _, err := LoadFrom(env(selfSigned)); err == nil {
+		t.Fatal("expected self-signed and file-based TLS to be mutually exclusive")
+	}
+
+	invalidValue := base()
+	invalidValue["SSECS3PROXY_TLS_SELF_SIGNED"] = "enabled"
+	if _, err := LoadFrom(env(invalidValue)); err == nil {
+		t.Fatal("expected invalid TLS_SELF_SIGNED boolean to fail")
+	}
 }

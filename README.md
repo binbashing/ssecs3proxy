@@ -33,6 +33,7 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 |---|---|---|
 | `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
 | `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Admin listener (`/healthz`, `/readyz`, `/metrics`) |
+| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary), `true` (Docker image) | Generate an ephemeral self-signed certificate for local/container use; set `false` when supplying cert files |
 | `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` to serve HTTPS on both listeners |
 | `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE`; TLS 1.2 or newer is required |
 | `SSECS3PROXY_KEY_BASE64` | – | Base64 of the 32-byte AES-256 key (one of this or `KEY_FILE`) |
@@ -50,8 +51,12 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 
 The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
 are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
-When both TLS files are configured, the S3 and admin listeners serve HTTPS; when neither is set,
-they continue to serve HTTP. The certificate must be valid for the hostnames clients use.
+When TLS certificate files are set, the S3 and admin listeners serve HTTPS with that certificate.
+Otherwise, `TLS_SELF_SIGNED=true` generates an ephemeral certificate at process startup. The Docker
+image enables this by default; running the binary directly remains HTTP unless TLS is configured.
+The generated certificate covers `localhost`, `ssecs3proxy`, and loopback addresses. It is intended
+for local/testing use, is regenerated on restart, and is not trusted automatically by clients. Use a
+trusted certificate for production or clients that require normal certificate verification.
 
 Container images are published to Docker Hub on merges to `main`:
 
@@ -86,6 +91,12 @@ This keeps uploads on the regular payload signature path currently supported by 
 openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your data
 docker compose up --build                # local test against MinIO
 ```
+
+The Docker image serves HTTPS on both published ports by default. For local testing with its
+self-signed certificate, use `curl -k https://localhost:9090/readyz` or AWS CLI with
+`--no-verify-ssl --endpoint-url https://localhost:8080`. Mount trusted certificate files and set
+`SSECS3PROXY_TLS_CERT_FILE` / `SSECS3PROXY_TLS_KEY_FILE` to replace the generated certificate.
+When using custom certificate files in Docker, also set `SSECS3PROXY_TLS_SELF_SIGNED=false`.
 
 ## Garage integration tests
 

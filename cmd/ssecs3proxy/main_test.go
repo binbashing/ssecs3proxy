@@ -68,3 +68,20 @@ func TestNewListenerTLS(t *testing.T) {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
 	}
 }
+
+func TestSelfSignedCertificate(t *testing.T) {
+	certificate, err := newSelfSignedCertificate(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.VerifyHostname("localhost"); err != nil {
+		t.Fatalf("certificate does not cover localhost: %v", err)
+	}
+	if err := leaf.VerifyHostname("ssecs3proxy"); err != nil {
+		t.Fatalf("certificate does not cover Compose service hostname: %v", err)
+	}
+}

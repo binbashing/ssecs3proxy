@@ -3,9 +3,16 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -33,7 +40,18 @@ func run() int {
 	log := slog.New(h)
 
 	var tlsConfig *tls.Config
-	if cfg.TLSCertFile != "" {
+	switch {
+	case cfg.TLSSelfSigned:
+		certificate, certErr := newSelfSignedCertificate(time.Now())
+		if certErr != nil {
+			log.Error("TLS certificate generation failed", "error", certErr)
+			return 1
+		}
+		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+		}
+	case cfg.TLSCertFile != "":
 		certificate, certErr := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if certErr != nil {
 			log.Error("TLS certificate load failed", "error", certErr)
@@ -124,4 +142,31 @@ func newListener(addr string, tlsConfig *tls.Config) (net.Listener, error) {
 		return listener, nil
 	}
 	return tls.NewListener(listener, tlsConfig), nil
+}
+
+func newSelfSignedCertificate(now time.Time) (tls.Certificate, error) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("generate private key: %w", err)
+	}
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("generate certificate serial: %w", err)
+	}
+	template := x509.Certificate{
+		SerialNumber:          serialNumber,
+		Subject:               pkix.Name{CommonName: "ssecs3proxy self-signed"},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost", "ssecs3proxy"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+	certificateDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("create self-signed certificate: %w", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{certificateDER}, PrivateKey: privateKey}, nil
 }
