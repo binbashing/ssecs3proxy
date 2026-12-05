@@ -56,9 +56,11 @@ func run() int {
 	for _, s := range servers {
 		ln, listenErr := net.Listen("tcp", s.Addr)
 		if listenErr != nil {
-			log.Error("listener failed", "addr", s.Addr, "error", listenErr.Error())
+			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
 			for _, opened := range listeners {
-				_ = opened.Close()
+				if closeErr := opened.Close(); closeErr != nil {
+					log.Error("listener close failed", "addr", opened.Addr().String(), "error", closeErr)
+				}
 			}
 			return 1
 		}
@@ -83,7 +85,7 @@ func run() int {
 		log.Info("shutting down")
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Error("server failed", "error", err.Error())
+			log.Error("server failed", "error", err)
 			exitCode = 1
 		}
 	}
@@ -91,7 +93,10 @@ func run() int {
 	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, s := range servers {
-		_ = s.Shutdown(sctx)
+		if err := s.Shutdown(sctx); err != nil {
+			log.Error("server shutdown failed", "addr", s.Addr, "error", err)
+			exitCode = 1
+		}
 	}
 	return exitCode
 }

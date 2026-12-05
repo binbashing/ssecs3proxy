@@ -57,10 +57,10 @@ type Result struct {
 
 // IsPresignParam reports whether the query parameter belongs to a presigned URL.
 func IsPresignParam(name string) bool {
-	return strings.HasPrefix(strings.ToLower(name), "x-amz-") && presignParams[strings.ToLower(name)]
+	return strings.HasPrefix(strings.ToLower(name), "x-amz-") && _presignParams[strings.ToLower(name)]
 }
 
-var presignParams = map[string]bool{
+var _presignParams = map[string]bool{
 	"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true,
 	"x-amz-expires": true, "x-amz-signedheaders": true, "x-amz-signature": true,
 	"x-amz-security-token": true,
@@ -187,7 +187,7 @@ func rejectUnsignedOperationHeaders(r *http.Request, signed []string) error {
 		if !strings.HasPrefix(lower, "x-amz-") || lower == "x-amz-trace-id" {
 			continue
 		}
-		if presignParams[lower] || lower == "x-amz-date" || lower == "x-amz-security-token" || lower == "x-amz-content-sha256" {
+		if _presignParams[lower] || lower == "x-amz-date" || lower == "x-amz-security-token" || lower == "x-amz-content-sha256" {
 			continue
 		}
 		if !signedSet[lower] {

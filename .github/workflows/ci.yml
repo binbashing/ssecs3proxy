@@ -10,6 +10,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Check Go formatting
+        run: test -z "$(gofmt -l $(find cmd internal -name '*.go'))"
+      - name: Check Go imports
+        run: test -z "$(go run golang.org/x/tools/cmd/goimports@v0.51.0 -d $(find cmd internal -name '*.go'))"
       - run: go vet ./...
       - name: Test and collect coverage
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
@@ -40,4 +44,7 @@ jobs:
           go-version-file: go.mod
       - name: Run native integration suite
         working-directory: tests/integration
-        run: go test -v -race -tags=integration ./...
+        run: |
+          test -z "$(gofmt -l *.go)"
+          test -z "$(go run golang.org/x/tools/cmd/goimports@v0.51.0 -d *.go)"
+          go test -v -race -tags=integration ./...

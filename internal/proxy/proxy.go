@@ -18,7 +18,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-
 	"github.com/binbashing/ssecs3proxy/internal/config"
 	"github.com/binbashing/ssecs3proxy/internal/s3op"
 	"github.com/binbashing/ssecs3proxy/internal/sigv4"

@@ -14,32 +14,35 @@ func TestClassify(t *testing.T) {
 		want                             string
 		inject, injectCopy               bool
 	}{
-		{"list buckets", "GET", "", "", "", nil, ListBuckets, false, false},
-		{"head bucket", "HEAD", "b", "", "", nil, HeadBucket, false, false},
-		{"list objects", "GET", "b", "", "prefix=a", nil, ListObjects, false, false},
-		{"list objects v2", "GET", "b", "", "list-type=2", nil, ListObjectsV2, false, false},
-		{"list uploads", "GET", "b", "", "uploads", nil, ListMultipartUploads, false, false},
-		{"delete objects", "POST", "b", "", "delete", nil, DeleteObjects, false, false},
-		{"bucket location", "GET", "b", "", "location", nil, BucketSubresource, false, false},
-		{"put object", "PUT", "b", "k", "", nil, PutObject, true, false},
-		{"get object", "GET", "b", "k", "versionId=1", nil, GetObject, true, false},
-		{"head object", "HEAD", "b", "k", "", nil, HeadObject, true, false},
-		{"copy object", "PUT", "b", "k", "", copyHdr, CopyObject, true, true},
-		{"create mpu", "POST", "b", "k", "uploads", nil, CreateMultipartUpload, true, false},
-		{"upload part", "PUT", "b", "k", "partNumber=1&uploadId=x", nil, UploadPart, true, false},
-		{"upload part copy", "PUT", "b", "k", "partNumber=1&uploadId=x", copyHdr, UploadPartCopy, true, true},
-		{"partNumber without uploadId is put", "PUT", "b", "k", "partNumber=1", nil, PutObject, true, false},
-		{"list parts", "GET", "b", "k", "uploadId=x", nil, ListParts, false, false},
-		{"complete mpu", "POST", "b", "k", "uploadId=x", nil, CompleteMultipartUpload, false, false},
-		{"abort mpu", "DELETE", "b", "k", "uploadId=x", nil, AbortMultipartUpload, false, false},
-		{"delete object", "DELETE", "b", "k", "", nil, DeleteObject, false, false},
-		{"object acl", "GET", "b", "k", "acl", nil, ObjectSubresource, false, false},
-		{"object tagging put", "PUT", "b", "k", "tagging", nil, ObjectSubresource, false, false},
-		{"get object attributes", "GET", "b", "k", "attributes", nil, GetObject, true, false},
+		{name: "list buckets", method: "GET", want: ListBuckets},
+		{name: "head bucket", method: "HEAD", bucket: "b", want: HeadBucket},
+		{name: "list objects", method: "GET", bucket: "b", query: "prefix=a", want: ListObjects},
+		{name: "list objects v2", method: "GET", bucket: "b", query: "list-type=2", want: ListObjectsV2},
+		{name: "list uploads", method: "GET", bucket: "b", query: "uploads", want: ListMultipartUploads},
+		{name: "delete objects", method: "POST", bucket: "b", query: "delete", want: DeleteObjects},
+		{name: "bucket location", method: "GET", bucket: "b", query: "location", want: BucketSubresource},
+		{name: "put object", method: "PUT", bucket: "b", key: "k", want: PutObject, inject: true},
+		{name: "get object", method: "GET", bucket: "b", key: "k", query: "versionId=1", want: GetObject, inject: true},
+		{name: "head object", method: "HEAD", bucket: "b", key: "k", want: HeadObject, inject: true},
+		{name: "copy object", method: "PUT", bucket: "b", key: "k", hdr: copyHdr, want: CopyObject, inject: true, injectCopy: true},
+		{name: "create mpu", method: "POST", bucket: "b", key: "k", query: "uploads", want: CreateMultipartUpload, inject: true},
+		{name: "upload part", method: "PUT", bucket: "b", key: "k", query: "partNumber=1&uploadId=x", want: UploadPart, inject: true},
+		{name: "upload part copy", method: "PUT", bucket: "b", key: "k", query: "partNumber=1&uploadId=x", hdr: copyHdr, want: UploadPartCopy, inject: true, injectCopy: true},
+		{name: "partNumber without uploadId is put", method: "PUT", bucket: "b", key: "k", query: "partNumber=1", want: PutObject, inject: true},
+		{name: "list parts", method: "GET", bucket: "b", key: "k", query: "uploadId=x", want: ListParts},
+		{name: "complete mpu", method: "POST", bucket: "b", key: "k", query: "uploadId=x", want: CompleteMultipartUpload},
+		{name: "abort mpu", method: "DELETE", bucket: "b", key: "k", query: "uploadId=x", want: AbortMultipartUpload},
+		{name: "delete object", method: "DELETE", bucket: "b", key: "k", want: DeleteObject},
+		{name: "object acl", method: "GET", bucket: "b", key: "k", query: "acl", want: ObjectSubresource},
+		{name: "object tagging put", method: "PUT", bucket: "b", key: "k", query: "tagging", want: ObjectSubresource},
+		{name: "get object attributes", method: "GET", bucket: "b", key: "k", query: "attributes", want: GetObject, inject: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			q, _ := url.ParseQuery(tc.query)
+			q, err := url.ParseQuery(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
 			h := tc.hdr
 			if h == nil {
 				h = http.Header{}
@@ -54,18 +57,23 @@ func TestClassify(t *testing.T) {
 
 func TestSplitBucketKey(t *testing.T) {
 	d := []string{"s3.example.com"}
-	tests := []struct{ host, path, b, k string }{
-		{"s3.example.com", "/b/k/x", "b", "k/x"},
-		{"s3.example.com:8080", "/b", "b", ""},
-		{"b.s3.example.com", "/k/x", "b", "k/x"},
-		{"b.s3.example.com:443", "/", "b", ""},
-		{"s3.example.com", "/", "", ""},
-		{"other", "/b/k", "b", "k"},
+	tests := []struct {
+		host       string
+		path       string
+		wantBucket string
+		wantKey    string
+	}{
+		{host: "s3.example.com", path: "/b/k/x", wantBucket: "b", wantKey: "k/x"},
+		{host: "s3.example.com:8080", path: "/b", wantBucket: "b"},
+		{host: "b.s3.example.com", path: "/k/x", wantBucket: "b", wantKey: "k/x"},
+		{host: "b.s3.example.com:443", path: "/", wantBucket: "b"},
+		{host: "s3.example.com", path: "/"},
+		{host: "other", path: "/b/k", wantBucket: "b", wantKey: "k"},
 	}
 	for _, tc := range tests {
-		b, k := SplitBucketKey(tc.host, tc.path, d)
-		if b != tc.b || k != tc.k {
-			t.Errorf("%v: got %q %q", tc, b, k)
+		bucket, key := SplitBucketKey(tc.host, tc.path, d)
+		if bucket != tc.wantBucket || key != tc.wantKey {
+			t.Errorf("%v: got %q %q", tc, bucket, key)
 		}
 	}
 }

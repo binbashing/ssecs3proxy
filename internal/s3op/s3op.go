@@ -55,9 +55,9 @@ func (o Operation) Path() string {
 	return "/" + o.Bucket + "/" + o.Key
 }
 
-// objectSubresources are query parameters that turn an object request into a
+// _objectSubresources are query parameters that turn an object request into a
 // metadata operation that must not carry SSE-C headers.
-var objectSubresources = []string{"acl", "tagging", "retention", "legal-hold", "torrent", "restore", "select"}
+var _objectSubresources = []string{"acl", "tagging", "retention", "legal-hold", "torrent", "restore", "select"}
 
 // SplitBucketKey extracts bucket and key from the request host and decoded
 // path. virtualHostDomains lists base domains for virtual-hosted-style
@@ -112,7 +112,7 @@ func Classify(method, bucket, key string, q url.Values, hdr http.Header) Operati
 		return op
 	}
 
-	for _, s := range objectSubresources {
+	for _, s := range _objectSubresources {
 		if has(s) {
 			op.Name = ObjectSubresource
 			return op
