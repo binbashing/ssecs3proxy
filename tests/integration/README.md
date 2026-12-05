@@ -54,5 +54,6 @@ The suite covers:
 - Special-character keys and prefix listing
 - Presigned URLs and bad credentials
 - PASSTHROUGH SSE-C keys
+- ENFORCE SSE-C rejection
 - Batch and single-object deletion
 - Proxy readiness and metrics

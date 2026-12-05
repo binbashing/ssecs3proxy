@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,7 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 	testcontainers "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
-	"log/slog"
 
 	"github.com/binbashing/ssecs3proxy/internal/config"
 	"github.com/binbashing/ssecs3proxy/internal/proxy"
@@ -74,12 +74,50 @@ func (b *synchronizedBuffer) String() string {
 }
 
 func TestMain(m *testing.M) {
+	os.Exit(runIntegrationTests(m))
+}
+
+func runIntegrationTests(m *testing.M) int {
+	cleanup, err := setupIntegration()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer cleanup()
+
+	code := m.Run()
+	logs := logOutput.String()
+	if strings.Contains(logs, customerKeyBase64) || strings.Contains(logs, garageSecretKey) || strings.Contains(logs, proxySecretKey) {
+		fmt.Fprintln(os.Stderr, "proxy logs exposed an integration secret")
+		return 1
+	}
+	return code
+}
+
+func setupIntegration() (func(), error) {
 	ctx := context.Background()
-	customerKey, _ = base64.StdEncoding.DecodeString(customerKeyBase64)
+	var container *testcontainers.DockerContainer
+	var proxyHTTP, adminHTTP *httptest.Server
+	cleanup := func() {
+		if adminHTTP != nil {
+			adminHTTP.Close()
+		}
+		if proxyHTTP != nil {
+			proxyHTTP.Close()
+		}
+		if container != nil {
+			_ = testcontainers.TerminateContainer(container, testcontainers.StopTimeout(0))
+		}
+	}
+
+	decodedCustomerKey, err := base64.StdEncoding.DecodeString(customerKeyBase64)
+	if err != nil {
+		return nil, fmt.Errorf("decode customer key: %w", err)
+	}
+	customerKey = decodedCustomerKey
 	customerMD5 := md5.Sum(customerKey)
 
-	var garageErr error
-	garageContainer, garageErr = testcontainers.Run(ctx, garageImage,
+	container, err = testcontainers.Run(ctx, garageImage,
 		testcontainers.WithExposedPorts("3900/tcp", "3901/tcp", "3903/tcp"),
 		testcontainers.WithEnv(map[string]string{}),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
@@ -89,30 +127,35 @@ func TestMain(m *testing.M) {
 		}),
 		testcontainers.WithWaitStrategy(wait.ForListeningPort("3900/tcp").WithStartupTimeout(60*time.Second)),
 	)
-	if garageErr != nil {
-		if garageContainer != nil {
-			_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
-		}
-		panic(fmt.Errorf("start Garage container: %w", garageErr))
+	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("start Garage container: %w", err)
+	}
+	if container == nil {
+		cleanup()
+		return nil, fmt.Errorf("Testcontainers returned no Garage container")
+	}
+	garageContainer = container
+	if err := initializeGarage(ctx, container); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("initialize Garage: %w", err)
 	}
 
-	if err := initializeGarage(ctx, garageContainer); err != nil {
-		_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
-		panic(err)
-	}
-
-	host, err := garageContainer.Host(ctx)
+	host, err := container.Host(ctx)
 	if err != nil {
-		panic(err)
+		cleanup()
+		return nil, fmt.Errorf("resolve Garage host: %w", err)
 	}
-	port, err := garageContainer.MappedPort(ctx, "3900/tcp")
+	port, err := container.MappedPort(ctx, "3900/tcp")
 	if err != nil {
-		panic(err)
+		cleanup()
+		return nil, fmt.Errorf("resolve Garage S3 port: %w", err)
 	}
 	garageEndpoint = "http://" + host + ":" + port.Port()
 	garageURL, err := url.Parse(garageEndpoint)
 	if err != nil {
-		panic(err)
+		cleanup()
+		return nil, fmt.Errorf("parse Garage endpoint: %w", err)
 	}
 
 	cfg := &config.Config{
@@ -131,7 +174,8 @@ func TestMain(m *testing.M) {
 	px := proxy.New(cfg, slog.New(slog.NewTextHandler(&logOutput, nil)), nil)
 	proxyMux := http.NewServeMux()
 	proxyMux.Handle("/", px)
-	proxyServer = httptest.NewServer(proxyMux)
+	proxyHTTP = httptest.NewServer(proxyMux)
+	proxyServer = proxyHTTP
 
 	adminMux := http.NewServeMux()
 	ready := &proxy.Ready{}
@@ -145,21 +189,11 @@ func TestMain(m *testing.M) {
 		w.WriteHeader(http.StatusOK)
 	})
 	adminMux.Handle("/metrics", px.Metrics)
-	adminServer = httptest.NewServer(adminMux)
-
-	proxyClient = newS3Client(proxyServer.URL, proxyAccessKey, proxySecretKey, garageRegion)
+	adminHTTP = httptest.NewServer(adminMux)
+	adminServer = adminHTTP
+	proxyClient = newS3Client(proxyHTTP.URL, proxyAccessKey, proxySecretKey, garageRegion)
 	garageDirect = newS3Client(garageEndpoint, garageAccessKey, garageSecretKey, garageRegion)
-
-	code := m.Run()
-	logs := logOutput.String()
-	if strings.Contains(logs, customerKeyBase64) || strings.Contains(logs, garageSecretKey) || strings.Contains(logs, proxySecretKey) {
-		fmt.Fprintln(os.Stderr, "proxy logs exposed an integration secret")
-		code = 1
-	}
-	adminServer.Close()
-	proxyServer.Close()
-	_ = testcontainers.TerminateContainer(garageContainer, testcontainers.StopTimeout(0))
-	os.Exit(code)
+	return cleanup, nil
 }
 
 func initializeGarage(ctx context.Context, ctr *testcontainers.DockerContainer) error {
