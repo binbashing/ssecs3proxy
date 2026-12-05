@@ -33,6 +33,8 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 |---|---|---|
 | `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
 | `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Admin listener (`/healthz`, `/readyz`, `/metrics`) |
+| `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` to serve HTTPS on both listeners |
+| `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE`; TLS 1.2 or newer is required |
 | `SSECS3PROXY_KEY_BASE64` | – | Base64 of the 32-byte AES-256 key (one of this or `KEY_FILE`) |
 | `SSECS3PROXY_KEY_FILE` | – | File containing the base64 key (e.g. a mounted Secret) |
 | `SSECS3PROXY_PROXY_ACCESS_KEY_ID` | – | Access key clients must sign with |
@@ -48,6 +50,8 @@ Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObj
 
 The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
 are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
+When both TLS files are configured, the S3 and admin listeners serve HTTPS; when neither is set,
+they continue to serve HTTP. The certificate must be valid for the hostnames clients use.
 
 Container images are published to Docker Hub on merges to `main`:
 

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -31,6 +32,19 @@ func run() int {
 	}
 	log := slog.New(h)
 
+	var tlsConfig *tls.Config
+	if cfg.TLSCertFile != "" {
+		certificate, certErr := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if certErr != nil {
+			log.Error("TLS certificate load failed", "error", certErr)
+			return 1
+		}
+		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+		}
+	}
+
 	p := proxy.New(cfg, log, nil)
 	ready := &proxy.Ready{}
 
@@ -54,7 +68,7 @@ func run() int {
 
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
-		ln, listenErr := net.Listen("tcp", s.Addr)
+		ln, listenErr := newListener(s.Addr, tlsConfig)
 		if listenErr != nil {
 			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
 			for _, opened := range listeners {
@@ -99,4 +113,15 @@ func run() int {
 		}
 	}
 	return exitCode
+}
+
+func newListener(addr string, tlsConfig *tls.Config) (net.Listener, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig == nil {
+		return listener, nil
+	}
+	return tls.NewListener(listener, tlsConfig), nil
 }

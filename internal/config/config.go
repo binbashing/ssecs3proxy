@@ -3,6 +3,7 @@ package config
 
 import (
 	"crypto/md5" //nolint:gosec // MD5 is mandated by the S3 SSE-C protocol.
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -28,6 +29,10 @@ type Config struct {
 	ListenAddr string
 	// AdminAddr is the address for health, readiness, and metrics endpoints.
 	AdminAddr string
+	// TLSCertFile is the PEM certificate used for both listeners when TLS is enabled.
+	TLSCertFile string
+	// TLSKeyFile is the PEM private key paired with TLSCertFile.
+	TLSKeyFile string
 	// LogLevel is the minimum level written to the configured logger.
 	LogLevel slog.Level
 	// LogFormat selects JSON or text output.
@@ -76,6 +81,8 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 	c := &Config{
 		ListenAddr:              get("LISTEN_ADDR", ":8080"),
 		AdminAddr:               get("ADMIN_ADDR", ":9090"),
+		TLSCertFile:             get("TLS_CERT_FILE", ""),
+		TLSKeyFile:              get("TLS_KEY_FILE", ""),
 		LogFormat:               strings.ToLower(get("LOG_FORMAT", "json")),
 		ProxyAccessKeyID:        get("PROXY_ACCESS_KEY_ID", ""),
 		ProxySecretAccessKey:    get("PROXY_SECRET_ACCESS_KEY", ""),
@@ -87,6 +94,13 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 	}
 
 	var errs []error
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		errs = append(errs, errors.New("SSECS3PROXY_TLS_CERT_FILE and SSECS3PROXY_TLS_KEY_FILE must be set together"))
+	} else if c.TLSCertFile != "" {
+		if _, err := tls.LoadX509KeyPair(c.TLSCertFile, c.TLSKeyFile); err != nil {
+			errs = append(errs, fmt.Errorf("loading TLS certificate pair: %w", err))
+		}
+	}
 	if err := c.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, fmt.Errorf("invalid SSECS3PROXY_LOG_LEVEL: %w", err))
 	}

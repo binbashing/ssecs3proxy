@@ -103,3 +103,24 @@ func TestKeyFileErrors(t *testing.T) {
 		t.Fatal("expected log errors")
 	}
 }
+
+func TestTLSCertificateConfiguration(t *testing.T) {
+	missingKey := base()
+	missingKey["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/server.crt"
+	if _, err := LoadFrom(env(missingKey)); err == nil {
+		t.Fatal("expected error when TLS certificate has no key")
+	}
+
+	missingCertificate := base()
+	missingCertificate["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/server.key"
+	if _, err := LoadFrom(env(missingCertificate)); err == nil {
+		t.Fatal("expected error when TLS key has no certificate")
+	}
+
+	invalidPair := base()
+	invalidPair["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/missing-server.crt"
+	invalidPair["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/missing-server.key"
+	if _, err := LoadFrom(env(invalidPair)); err == nil {
+		t.Fatal("expected error for invalid TLS certificate pair")
+	}
+}
