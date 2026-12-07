@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed replacement design. This plan supersedes
+Implemented replacement design. This plan supersedes
 `docs/managed-bucket-proxy-plan.md` and replaces the managed-bucket runtime with a
 stateless deployment-wide configuration model.
 
@@ -102,27 +102,27 @@ streaming response behavior.
 
 ## Implementation Phases
 
-1. Revert the runtime's managed-mode bootstrap to one upstream endpoint,
+1. [Complete] Revert the runtime's managed-mode bootstrap to one upstream endpoint,
    credentials, region, and one SSE-C key. Add strict environment validation and
    update `config` unit tests. Keep the existing TLS and listener settings.
-2. Simplify `proxy.New` to one global route. Remove managed route selection,
+2. [Complete] Simplify `proxy.New` to one global route. Remove managed route selection,
    bucket mapping, bucket-specific credentials, and per-source/destination
    key lookup. Always verify and sign with the single upstream identity.
-3. Restore normal bucket-level and bucket creation behavior. Retain fail-closed
+3. [Complete] Restore normal bucket-level and bucket creation behavior. Retain fail-closed
    handling for object operations the classifier cannot safely identify, but do
    not require every request to resolve to a preconfigured bucket.
-4. Finalize copy behavior: reject client SSE-C headers, inject the same global
+4. [Complete] Finalize copy behavior: reject client SSE-C headers, inject the same global
    key for destination and copy source, preserve the original copy source, and
    cover `CopyObject` plus `UploadPartCopy`.
-5. Remove `internal/managedconfig`, the admin API, config-object dependencies,
+5. [Complete] Remove `internal/managedconfig`, the admin API, config-object dependencies,
    managed poller/bootstrap code, and now-unused modules. Ensure the build has no
    state-management dependency.
-6. Update unit tests and the Garage integration suite. The central integration
+6. [Complete] Update unit tests and the Garage integration suite. The central integration
    test must prove direct Garage with credentials plus SSE-C and proxy use with
    the same credentials and no SSE-C have identical put/get/head/list/copy
    behavior. Add tests for bucket creation/listing, cross-bucket copy,
    multipart copy, unknown operations, and client-supplied SSE-C rejection.
-7. Update README, Compose, Kubernetes examples, disaster recovery, security
+7. [Complete] Update README, Compose, Kubernetes examples, disaster recovery, security
    guidance, and `docs` so the stateless model is unambiguous. Remove all managed
    environment variables and endpoints.
 8. Run formatting, imports, vet, unit race tests, the coverage gate, the full

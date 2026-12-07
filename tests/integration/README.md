@@ -53,10 +53,6 @@ The suite covers:
 - Range and metadata operations
 - Special-character keys and prefix listing
 - Presigned URLs and bad credentials
-- PASSTHROUGH SSE-C keys in the legacy unit fixture
-- Managed direct-versus-proxy SSE-C parity
-- Managed cross-bucket `CopyObject` and multipart copy with separate keys
-- Managed admin authentication, redaction, encrypted persistence, and replica refresh
-- ENFORCE SSE-C rejection
-- Batch and single-object deletion
-- Proxy readiness and metrics
+- Client-supplied SSE-C rejection
+- Direct Garage versus proxy SSE-C parity using the same credentials
+- Same-key cross-bucket copy
