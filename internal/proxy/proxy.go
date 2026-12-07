@@ -150,32 +150,34 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	}
 	info.presign = res.Presigned
 	info.payloadHash = res.PayloadHash
+	if info.op.Name == s3op.Unknown {
+		writeError(w, r, http.StatusNotImplemented, "NotImplemented", "operation is not supported")
+		return
+	}
+	if hasSSECHeaders(r.Header) {
+		writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+			"client-supplied SSE-C headers are not allowed")
+		return
+	}
 
 	if info.op.InjectSSEC {
-		destinationPresent := r.Header.Get(hAlgo) != "" || r.Header.Get(hKey) != "" || r.Header.Get(hKeyMD5) != ""
-		if destinationPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
-			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
-				"client-supplied SSE-C headers are not allowed")
-			return
-		}
-		if !destinationPresent {
-			info.destInjected = true
-		}
+		info.destInjected = true
 
 		if info.op.InjectCopySource {
-			copyPresent := r.Header.Get(hCopyAlgo) != "" || r.Header.Get(hCopyKey) != "" || r.Header.Get(hCopyKeyMD5) != ""
-			if copyPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
-				writeError(w, r, http.StatusBadRequest, "InvalidRequest",
-					"client-supplied SSE-C headers are not allowed")
-				return
-			}
-			if !copyPresent {
-				info.copyInjected = true
-			}
+			info.copyInjected = true
 		}
-		info.injected = info.destInjected || info.copyInjected
 	}
+	info.injected = info.destInjected || info.copyInjected
 	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, info)))
+}
+
+func hasSSECHeaders(header http.Header) bool {
+	for _, name := range []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5} {
+		if header.Get(name) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
