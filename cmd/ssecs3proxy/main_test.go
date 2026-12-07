@@ -18,7 +18,6 @@ func TestRunInvalidConfiguration(t *testing.T) {
 	t.Setenv("SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY", "")
 	t.Setenv("SSECS3PROXY_UPSTREAM_ENDPOINT", "")
 	t.Setenv("SSECS3PROXY_SSEC_KEY_BASE64", "")
-	t.Setenv("SSECS3PROXY_ADMIN_TOKEN", "")
 	t.Setenv("SSECS3PROXY_TLS_SELF_SIGNED", "true")
 	t.Setenv("SSECS3PROXY_LISTEN_ADDR", "127.0.0.1:0")
 	t.Setenv("SSECS3PROXY_ADMIN_ADDR", "127.0.0.1:-1")
@@ -36,7 +35,6 @@ func TestRunSelfSignedListenerFailure(t *testing.T) {
 		"SSECS3PROXY_UPSTREAM_ENDPOINT":          "http://127.0.0.1:1",
 		"SSECS3PROXY_UPSTREAM_REGION":            "garage",
 		"SSECS3PROXY_SSEC_KEY_BASE64":            "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
-		"SSECS3PROXY_ADMIN_TOKEN":                "admin-token",
 		"SSECS3PROXY_TLS_SELF_SIGNED":            "true",
 		"SSECS3PROXY_LISTEN_ADDR":                "127.0.0.1:0",
 		"SSECS3PROXY_ADMIN_ADDR":                 "127.0.0.1:-1",

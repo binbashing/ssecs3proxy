@@ -14,7 +14,6 @@ func base() map[string]string {
 		"SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID":     "a",
 		"SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY": "b",
 		"SSECS3PROXY_SSEC_KEY_BASE64":            base64.StdEncoding.EncodeToString(make([]byte, 32)),
-		"SSECS3PROXY_ADMIN_TOKEN":                "admin-token",
 	}
 }
 
