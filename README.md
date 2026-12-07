@@ -1,124 +1,117 @@
 # ssecs3proxy
 
-A lightweight S3 reverse proxy that transparently adds **SSE-C** (server-side encryption with
-customer-provided keys) to requests from S3 clients that cannot do it themselves (e.g. Longhorn),
-in front of an S3-compatible backend such as GarageHQ or MinIO.
+A stateless S3 reverse proxy that transparently adds one deployment-wide **SSE-C** key to requests
+from S3 clients. Clients use the same upstream access-key ID and secret they would use directly
+against GarageHQ, MinIO, or another SigV4-compatible backend, but omit SSE-C headers.
 
+The proxy verifies the client signature, injects the configured key where required, and re-signs
+the request with the same identity. Replicas share no mutable state and need only identical
+environment configuration.
+
+```text
+S3 client (no SSE-C)         ssecs3proxy                          S3 backend
+┌──────────────────┐ SigV4  ┌──────────────────────────┐ SigV4  ┌─────────────┐
+│ Longhorn, etc.   │───────►│ 1. verify client SigV4   │───────►│ GarageHQ /  │
+│ (upstream creds) │        │ 2. classify operation    │ same   │ MinIO       │
+└──────────────────┘◄───────│ 3. inject global SSE-C   │ creds  │ ciphertext  │
+                            │ 4. re-sign, stream body  │        └─────────────┘
+                            └──────────────────────────┘
 ```
- S3 client (no SSE-C)        ssecs3proxy                         S3 backend
-┌──────────────────┐  SigV4  ┌──────────────────────────┐ SigV4 ┌─────────────┐
-│ Longhorn, etc.   │ ──────► │ 1. verify client SigV4   │ ────► │ GarageHQ /  │
-│ (proxy creds)    │         │ 2. classify S3 operation │ (up-  │ MinIO       │
-└──────────────────┘ ◄────── │ 3. inject SSE-C headers  │ stream│ (stores     │
-                      stream │ 4. re-sign, stream body  │ creds)│ ciphertext) │
-                             └──────────────────────────┘       └─────────────┘
-```
 
-Bodies are streamed (never buffered) and forwarded with `x-amz-content-sha256: UNSIGNED-PAYLOAD`;
-use TLS between proxy and backend where possible since the SSE-C key travels in request headers.
+Bodies are streamed and never buffered. Use TLS from clients to the proxy and from the proxy to the
+backend because SSE-C key headers cross both connections.
 
-## SSE-C injection rules
+## SSE-C policy
 
-Injected (`x-amz-server-side-encryption-customer-{algorithm,key,key-MD5}`; for copies also the
-`x-amz-copy-source-…` equivalents): `PutObject`, `GetObject`, `HeadObject`, `CopyObject`,
-`CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`.
+The configured key is injected for `PutObject`, `GetObject`, `HeadObject`, `CopyObject`,
+`CreateMultipartUpload`, `UploadPart`, and `UploadPartCopy`. Copies receive the same key for the
+destination and copy source. Client-supplied SSE-C destination or copy-source headers are rejected
+with `InvalidRequest`; there is no passthrough mode.
 
-Never injected (backends reject with 400): `ListBuckets`, `HeadBucket`, `ListObjects(V2)`,
-`ListMultipartUploads`, `ListParts`, `DeleteObject(s)`, `CompleteMultipartUpload`,
-`AbortMultipartUpload`, and bucket/object subresources (`?acl`, `?tagging`, …).
+No SSE-C headers are added for bucket lifecycle/configuration, listing, delete, completion, or
+metadata operations. Normal bucket creation and `ListBuckets` are forwarded subject to the upstream
+credential's permissions. Unknown operations are rejected with `NotImplemented` before forwarding.
+
+## Security boundary
+
+Clients possess the upstream secret because they sign requests with it. If clients can reach Garage
+or MinIO directly, they can bypass the proxy and issue requests without SSE-C. If transparent SSE-C
+is a security requirement, network-isolate the backend or enforce the requirement in backend policy;
+the proxy alone cannot prevent direct access from a client that knows the backend endpoint.
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
-| `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Admin listener (`/healthz`, `/readyz`, `/metrics`) |
-| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary), `true` (Docker image) | Generate an ephemeral self-signed certificate for local/container use; set `false` when supplying cert files |
-| `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` to serve HTTPS on both listeners |
-| `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE`; TLS 1.2 or newer is required |
-| `SSECS3PROXY_KEY_BASE64` | – | Base64 of the 32-byte AES-256 key (one of this or `KEY_FILE`) |
-| `SSECS3PROXY_KEY_FILE` | – | File containing the base64 key (e.g. a mounted Secret) |
-| `SSECS3PROXY_PROXY_ACCESS_KEY_ID` | – | Access key clients must sign with |
-| `SSECS3PROXY_PROXY_SECRET_ACCESS_KEY` | – | Secret for the above |
-| `SSECS3PROXY_UPSTREAM_ENDPOINT` | – | Backend URL, e.g. `http://garage:3900` |
-| `SSECS3PROXY_UPSTREAM_REGION` | `us-east-1` | Region used to sign upstream requests |
-| `SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | – | Backend credentials |
-| `SSECS3PROXY_VIRTUAL_HOST_DOMAINS` | – | Comma-separated base domains enabling virtual-hosted-style (`bucket.domain`); path-style always works |
-| `SSECS3PROXY_EXISTING_SSEC_MODE` | `PASSTHROUGH` | Client already sends SSE-C headers: `PASSTHROUGH` leaves them untouched, `ENFORCE` rejects with 400 |
-| `SSECS3PROXY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Health/readiness/metrics listener |
+| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary), `true` (Docker image) | Generate an ephemeral self-signed certificate |
+| `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` |
+| `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE` |
+| `SSECS3PROXY_UPSTREAM_ENDPOINT` | – | Upstream S3 endpoint, for example `http://garage:3900` |
+| `SSECS3PROXY_UPSTREAM_REGION` | `us-east-1` | SigV4 region used for upstream requests |
+| `SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID` | – | Upstream access-key ID clients use against both proxy and backend |
+| `SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY` | – | Upstream secret clients use to sign requests |
+| `SSECS3PROXY_SSEC_KEY_BASE64` | – | Base64 of one 32-byte SSE-C key |
+| `SSECS3PROXY_VIRTUAL_HOST_DOMAINS` | – | Comma-separated base domains enabling virtual-hosted addressing |
+| `SSECS3PROXY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `SSECS3PROXY_LOG_FORMAT` | `json` | `json` or `text` |
 | `SSECS3PROXY_ENABLE_METRICS` | `true` | Serve Prometheus `/metrics` on the admin port |
 
-The process fails fast on a missing/invalid key (must decode to exactly 32 bytes). Keys and secrets
-are never logged. Logs include operation, bucket, key, status, latency and whether SSE-C was injected.
-When TLS certificate files are set, the S3 and admin listeners serve HTTPS with that certificate.
-Otherwise, `TLS_SELF_SIGNED=true` generates an ephemeral certificate at process startup. The Docker
-image enables this by default; running the binary directly remains HTTP unless TLS is configured.
-The generated certificate covers `localhost`, `ssecs3proxy`, and loopback addresses. It is intended
-for local/testing use, is regenerated on restart, and is not trusted automatically by clients. Use a
-trusted certificate for production or clients that require normal certificate verification.
+The process fails fast on invalid configuration. The SSE-C key must decode to exactly 32 bytes.
+Secrets and keys are never logged.
 
-Container images are published to Docker Hub on merges to `main`:
+## Client use
+
+Clients point an ordinary S3 client at the proxy and use the same upstream credentials they would use
+against Garage/MinIO. Do not configure client-side SSE-C options.
+
+For the image's default self-signed certificate:
 
 ```sh
-docker pull binbashing/ssecs3proxy:latest
+aws --no-verify-ssl --endpoint-url https://localhost:8080 \
+  s3api list-buckets
+
+aws --no-verify-ssl --endpoint-url https://localhost:8080 \
+  s3 cp local.bin s3://backups/local.bin
 ```
 
-Immutable images are also published with the merge commit SHA as the tag. Pushing a Git tag also
-publishes the exact tag name and updates `latest` on Docker Hub. For example,
-`git tag v1.0.0 && git push origin v1.0.0` creates `binbashing/ssecs3proxy:v1.0.0` and updates
-`binbashing/ssecs3proxy:latest`.
+For trusted deployments, omit `--no-verify-ssl` and use a valid TLS certificate.
 
-Limitations: `aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported
-(respond 501). AWS CLI and SDK clients should use regular hashed payloads or set
-`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` (and optionally
-`AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`) to avoid `STREAMING-UNSIGNED-PAYLOAD-TRAILER`.
+## Rotation
 
-## Streaming uploads
+Rotation is an explicit client-side migration:
 
-When using AWS CLI or AWS SDK v2, prefer:
+1. Deploy a new stateless proxy with a new `SSECS3PROXY_SSEC_KEY_BASE64`.
+2. Create a destination bucket.
+3. Have an authorized migration client use the old key for source copy/read operations and the new
+   key for destination copy/write operations directly against the upstream service. Large objects
+   can use multipart copy.
+4. Verify object counts and checksums, then switch normal clients to the new proxy and bucket.
+5. Retain the old deployment/data for rollback before retiring it.
+
+The proxy itself does not retain historical keys or coordinate migration. Every replica of one
+deployment uses one current key for every bucket.
+
+## Limitations
+
+`aws-chunked` streaming payload signatures (`STREAMING-…`) are not supported and return 501. Set:
 
 ```sh
 export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
 export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
 ```
 
-This keeps uploads on the regular payload signature path currently supported by the proxy.
-
-## Run
+## Docker
 
 ```sh
-openssl rand -base64 32 > key.b64        # keep this safe: losing it loses your data
-docker compose up --build                # local test against MinIO
+export SSECS3PROXY_SSEC_KEY_BASE64="$(openssl rand -base64 32)"
+docker compose up --build
 ```
 
-The Docker image serves HTTPS on both published ports by default. For local testing with its
-self-signed certificate, use `curl -k https://localhost:9090/readyz` or AWS CLI with
-`--no-verify-ssl --endpoint-url https://localhost:8080`. Mount trusted certificate files and set
-`SSECS3PROXY_TLS_CERT_FILE` / `SSECS3PROXY_TLS_KEY_FILE` to replace the generated certificate.
-When using custom certificate files in Docker, also set `SSECS3PROXY_TLS_SELF_SIGNED=false`.
-
-## Garage integration tests
-
-The opt-in integration suite uses Testcontainers and `aws-sdk-go-v2` to start a disposable
-`dxflrs/garage:v2.6.0` container and run the Go proxy in-process. Tests run in parallel against
-unique buckets and cover PUT/HEAD/GET/list, CopyObject, multipart operations, UploadPartCopy,
-range and metadata requests, special-character keys, presigned URLs, bad credentials, PASSTHROUGH
-SSE-C, batch/single deletes, and direct Garage encryption checks.
-
-Requirements: Docker and Go.
-
-```sh
-go test -v -race -tags=integration ./...
-```
-
-Unit tests remain the default:
-
-```sh
-go test ./...
-```
-
-See [`tests/integration/README.md`](tests/integration/README.md) for harness details and coverage.
+`docker-compose.yml` assumes local MinIO test credentials. Replace all example credentials and
+values for production. The image serves HTTPS on both ports by default. Set
+`SSECS3PROXY_TLS_SELF_SIGNED=false` when supplying trusted certificate files.
 
 ## Kubernetes
 
@@ -137,16 +130,11 @@ spec:
           image: binbashing/ssecs3proxy:latest
           ports: [{name: s3, containerPort: 8080}, {name: admin, containerPort: 9090}]
           env:
-            - {name: SSECS3PROXY_KEY_FILE, value: /keys/key.b64}
             - {name: SSECS3PROXY_UPSTREAM_ENDPOINT, value: "http://garage.garage:3900"}
             - {name: SSECS3PROXY_UPSTREAM_REGION, value: garage}
-          envFrom: [{secretRef: {name: ssecs3proxy-credentials}}]  # PROXY_* and UPSTREAM_* keys
-          volumeMounts: [{name: key, mountPath: /keys, readOnly: true}]
+          envFrom: [{secretRef: {name: ssecs3proxy-secrets}}]
           livenessProbe: {httpGet: {path: /healthz, port: admin}}
           readinessProbe: {httpGet: {path: /readyz, port: admin}}
-      volumes:
-        - name: key
-          secret: {secretName: ssecs3proxy-key}
 ---
 apiVersion: v1
 kind: Service
@@ -156,23 +144,43 @@ spec:
   ports: [{name: s3, port: 80, targetPort: s3}]
 ```
 
+The secret should contain `SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID`,
+`SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY`, and `SSECS3PROXY_SSEC_KEY_BASE64`.
+
+## Image publication
+
+Container images are published to Docker Hub on merges to `main`:
+
+```sh
+docker pull binbashing/ssecs3proxy:latest
+```
+
+Immutable merge-SHA tags are also published. Pushing a Git tag publishes that tag and updates
+`latest`.
+
+## Garage integration tests
+
+The opt-in suite starts `dxflrs/garage:v2.6.0` with Testcontainers and verifies direct/proxy parity,
+bucket operations, global-key injection, copy and multipart copy, SSE-C rejection, ranges,
+metadata, presigned URLs, bad credentials, and direct no-key read failures.
+
+```sh
+cd tests/integration
+go test -v -race -tags=integration ./...
+```
+
 ## Disaster recovery
 
-If the proxy is down, read objects straight from the backend with the same key and the backend's
-credentials:
+Read directly from the backend using its credentials and the deployment's SSE-C key:
 
 ```sh
 base64 --decode key.b64 > key.bin
 aws --endpoint-url http://garage:3900 s3api get-object \
   --bucket my-bucket --key path/to/object \
   --sse-customer-algorithm AES256 --sse-customer-key fileb://key.bin out.bin
-
-# or with s5cmd
-s5cmd --endpoint-url http://garage:3900 cp --sse-c AES256 --sse-c-key fileb://key.bin s3://my-bucket/path/to/object .
 ```
 
-`aws s3 cp` accepts `--sse-c AES256 --sse-c-key fileb://key.bin`. Decode only into a binary file;
-shell variables cannot safely preserve arbitrary 32-byte keys.
+Decode only into a binary file; shell variables cannot safely preserve arbitrary 32-byte keys.
 
 ## Development
 

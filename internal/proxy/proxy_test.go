@@ -26,7 +26,7 @@ type captured struct {
 	verifyErr           error
 }
 
-func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captured, *config.Config) {
+func setup(t *testing.T) (*httptest.Server, *captured, *config.Config) {
 	t.Helper()
 	var mu sync.Mutex
 	got := &captured{}
@@ -61,11 +61,9 @@ func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captu
 	}
 	key := make([]byte, 32)
 	cfg := &config.Config{
-		ProxyAccessKeyID: "PK", ProxySecretAccessKey: "PS",
 		UpstreamEndpoint: u, UpstreamRegion: "us-east-1",
 		UpstreamAccessKeyID: "UPK", UpstreamSecretAccessKey: "UPS",
 		KeyBase64: base64.StdEncoding.EncodeToString(key), KeyMD5: "md5val",
-		ExistingSSECMode: mode,
 	}
 	px := httptest.NewServer(New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 	t.Cleanup(px.Close)
@@ -98,10 +96,10 @@ func do(t *testing.T, base, method, target, body string, hdr map[string]string, 
 	return resp
 }
 
-var _goodCredentials = aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "PS"}
+var _goodCredentials = aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "UPS"}
 
 func TestInjection(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	copyH := map[string]string{"X-Amz-Copy-Source": "/b/src"}
 	tests := []struct {
 		name, method, target string
@@ -152,7 +150,7 @@ func TestInjection(t *testing.T) {
 }
 
 func TestPutStreamsBodyAndPreservesResponse(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "PUT", "/b/a%20b%2Bc", "payload", map[string]string{"Content-Type": "text/x"}, _goodCredentials)
 	if got.body != "payload" || got.hdr.Get("Content-Type") != "text/x" || got.path != "/b/a b+c" {
 		t.Fatalf("got %+v", got)
@@ -166,7 +164,7 @@ func TestPutStreamsBodyAndPreservesResponse(t *testing.T) {
 }
 
 func TestUpstreamErrorPassthrough(t *testing.T) {
-	px, _, _ := setup(t, config.ModePassthrough)
+	px, _, _ := setup(t)
 	resp := do(t, px.URL, "GET", "/b/missing", "", nil, _goodCredentials)
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -178,8 +176,8 @@ func TestUpstreamErrorPassthrough(t *testing.T) {
 }
 
 func TestAuthRejected(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
-	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "wrong"})
+	px, got, _ := setup(t)
+	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "wrong"})
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -200,84 +198,114 @@ func TestAuthRejected(t *testing.T) {
 	}
 }
 
-func TestExistingSSECModes(t *testing.T) {
-	h := map[string]string{hAlgo: "AES256", hKey: "clientkey", hKeyMD5: "clientmd5"}
-	px, got, _ := setup(t, config.ModePassthrough)
-	if resp := do(t, px.URL, "GET", "/b/k", "", h, _goodCredentials); resp.StatusCode != 200 {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	if got.hdr.Get(hKey) != "clientkey" {
-		t.Fatal("client key should pass through untouched")
-	}
-	px, got, _ = setup(t, config.ModeEnforce)
-	resp := do(t, px.URL, "GET", "/b/k", "", h, _goodCredentials)
-	if resp.StatusCode != 400 || got.method != "" {
+func TestClientSSECRejected(t *testing.T) {
+	px, got, _ := setup(t)
+	resp := do(t, px.URL, "GET", "/b/k", "", map[string]string{hAlgo: "AES256", hKey: "clientkey", hKeyMD5: "clientmd5"}, _goodCredentials)
+	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
 		t.Fatalf("expected rejection, got %d", resp.StatusCode)
 	}
 }
 
-func TestIndependentCopyAndDestinationInjection(t *testing.T) {
-	tests := []struct {
-		name, destKey, copyKey string
-		hdr                    map[string]string
-	}{
-		{"neither", "", "", nil},
-		{"destination only", "dest", "", map[string]string{hAlgo: "AES256", hKey: "dest", hKeyMD5: "dest-md5"}},
-		{"copy only", "", "src", map[string]string{hCopyAlgo: "AES256", hCopyKey: "src", hCopyKeyMD5: "src-md5"}},
+func TestSSECHeaderPresence(t *testing.T) {
+	tests := []http.Header{
+		{hAlgo: []string{""}},
+		{hKey: []string{"", "client-key"}},
+		{"x-amz-server-side-encryption-customer-key-md5": []string{""}},
+		{"X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key": []string{""}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			px, got, cfg := setup(t, config.ModePassthrough)
-			hdr := map[string]string{"X-Amz-Copy-Source": "/b/src"}
-			for k, v := range tc.hdr {
-				hdr[k] = v
-			}
-			resp := do(t, px.URL, "PUT", "/b/k", "", hdr, _goodCredentials)
-			if resp.StatusCode != 200 {
-				t.Fatalf("status %d", resp.StatusCode)
-			}
-			destKey := got.hdr.Get(hKey)
-			copyKey := got.hdr.Get(hCopyKey)
-			wantDest := cfg.KeyBase64
-			wantCopy := cfg.KeyBase64
-			if tc.destKey != "" {
-				wantDest = tc.destKey
-			}
-			if tc.copyKey != "" {
-				wantCopy = tc.copyKey
-			}
-			if tc.name == "neither" {
-				wantDest, wantCopy = cfg.KeyBase64, cfg.KeyBase64
-			}
-			if destKey != wantDest || copyKey != wantCopy {
-				t.Fatalf("got dest=%q copy=%q, want dest=%q copy=%q", destKey, copyKey, wantDest, wantCopy)
-			}
-		})
+	for _, header := range tests {
+		if !hasSSECHeaders(header) {
+			t.Fatalf("SSE-C header not detected: %v", header)
+		}
+	}
+	if hasSSECHeaders(http.Header{"X-Amz-Meta-Note": []string{""}}) {
+		t.Fatal("non-SSE-C header detected")
+	}
+}
+
+func TestEmptyClientSSECHeaderRejected(t *testing.T) {
+	px, got, _ := setup(t)
+	resp := do(t, px.URL, "DELETE", "/b/k", "", map[string]string{hCopyAlgo: ""}, _goodCredentials)
+	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
+		t.Fatalf("expected empty SSE-C header rejection, got %d", resp.StatusCode)
+	}
+}
+
+func TestCopyAlwaysUsesConfiguredKey(t *testing.T) {
+	px, got, cfg := setup(t)
+	resp := do(t, px.URL, http.MethodPut, "/b/k", "", map[string]string{"X-Amz-Copy-Source": "/b/src"}, _goodCredentials)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got.hdr.Get(hKey) != cfg.KeyBase64 || got.hdr.Get(hCopyKey) != cfg.KeyBase64 {
+		t.Fatalf("configured key not used: dest=%q copy=%q", got.hdr.Get(hKey), got.hdr.Get(hCopyKey))
+	}
+}
+
+func TestBucketOperationsPassThrough(t *testing.T) {
+	px, got, _ := setup(t)
+	tests := []struct{ method, target string }{
+		{http.MethodGet, "/"},
+		{http.MethodPut, "/new-bucket"},
+		{http.MethodHead, "/new-bucket"},
+		{http.MethodGet, "/new-bucket?list-type=2"},
+		{http.MethodDelete, "/new-bucket"},
+		{http.MethodGet, "/new-bucket?acl"},
+	}
+	for _, test := range tests {
+		resp := do(t, px.URL, test.method, test.target, "", nil, _goodCredentials)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s status = %d", test.method, test.target, resp.StatusCode)
+		}
+		if got.verifyErr != nil {
+			t.Fatalf("%s %s upstream signature invalid: %v", test.method, test.target, got.verifyErr)
+		}
+		if got.hdr.Get(hKey) != "" || got.hdr.Get(hCopyKey) != "" {
+			t.Fatalf("%s %s unexpectedly received SSE-C headers", test.method, test.target)
+		}
+	}
+}
+
+func TestUnknownOperationRejectedAfterAuthentication(t *testing.T) {
+	px, got, _ := setup(t)
+	for _, request := range []struct{ method, target string }{
+		{http.MethodPatch, "/b/k"},
+		{http.MethodPut, "/b/k?restore"},
+	} {
+		resp := do(t, px.URL, request.method, request.target, "", nil, _goodCredentials)
+		if resp.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("%s %s status = %d", request.method, request.target, resp.StatusCode)
+		}
+		if got.method != "" {
+			t.Fatal("unsupported operation reached upstream")
+		}
 	}
 }
 
 func TestMetricsAndReady(t *testing.T) {
-	m := NewMetrics()
-	m.observe("PutObject", 200, true, 25*time.Millisecond)
-	m.observe("", 500, false, 50*time.Millisecond)
-	rr := httptest.NewRecorder()
-	m.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	body := rr.Body.String()
-	if !strings.Contains(body, "ssecs3proxy_requests_total") || !strings.Contains(body, "Unknown") {
-		t.Fatalf("unexpected metrics: %s", body)
+	metrics := NewMetrics()
+	metrics.observe("PutObject", http.StatusOK, true, 25*time.Millisecond)
+	recorder := httptest.NewRecorder()
+	metrics.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d", recorder.Code)
 	}
+	if !strings.Contains(recorder.Body.String(), `ssecs3proxy_requests_total`) {
+		t.Fatalf("metrics body missing request counter: %s", recorder.Body.String())
+	}
+
 	ready := &Ready{}
 	if ready.Get() {
-		t.Fatal("ready should start false")
+		t.Fatal("new readiness should be false")
 	}
 	ready.Set(true)
 	if !ready.Get() {
-		t.Fatal("ready did not become true")
+		t.Fatal("readiness did not become true")
 	}
 }
 
 func TestVirtualHostedAndPresigned(t *testing.T) {
-	px, got, cfg := setup(t, config.ModePassthrough)
+	px, got, cfg := setup(t)
 	cfg.VirtualHostDomains = []string{"s3.test"}
 	// virtual-hosted: bucket in Host header
 	req, err := http.NewRequest("GET", px.URL+"/key", nil)
@@ -324,7 +352,7 @@ func TestVirtualHostedAndPresigned(t *testing.T) {
 }
 
 func TestOutboundQueryUsesPercentEncoding(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "GET", "/b/k?prefix=dir%20with%20space%2Fa%2Bb", "", nil, _goodCredentials)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
@@ -344,7 +372,7 @@ func TestCopySSECEnforceMode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			px, got, _ := setup(t, config.ModeEnforce)
+			px, got, _ := setup(t)
 			resp := do(t, px.URL, "PUT", "/b/k", "", tc.hdr, _goodCredentials)
 			if resp.StatusCode != 400 || got.method != "" {
 				t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
@@ -354,7 +382,7 @@ func TestCopySSECEnforceMode(t *testing.T) {
 }
 
 func TestSpecialCharacterObjectPath(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "PUT", "/b/dir%20with%20space/a%2Bb%20%281%29.txt", "payload", map[string]string{"x-amz-meta-note": "hello  world"}, _goodCredentials)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)

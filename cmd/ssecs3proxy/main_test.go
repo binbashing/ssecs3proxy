@@ -14,12 +14,15 @@ import (
 )
 
 func TestRunInvalidConfiguration(t *testing.T) {
-	t.Setenv("SSECS3PROXY_PROXY_ACCESS_KEY_ID", "")
-	t.Setenv("SSECS3PROXY_PROXY_SECRET_ACCESS_KEY", "")
 	t.Setenv("SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID", "")
 	t.Setenv("SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY", "")
 	t.Setenv("SSECS3PROXY_UPSTREAM_ENDPOINT", "")
-	t.Setenv("SSECS3PROXY_KEY_BASE64", "")
+	t.Setenv("SSECS3PROXY_SSEC_KEY_BASE64", "")
+	t.Setenv("SSECS3PROXY_TLS_SELF_SIGNED", "true")
+	t.Setenv("SSECS3PROXY_LISTEN_ADDR", "127.0.0.1:0")
+	t.Setenv("SSECS3PROXY_ADMIN_ADDR", "127.0.0.1:-1")
+	t.Setenv("SSECS3PROXY_LOG_LEVEL", "info")
+	t.Setenv("SSECS3PROXY_LOG_FORMAT", "json")
 	if got := run(); got != 1 {
 		t.Fatalf("run() = %d, want 1", got)
 	}
@@ -27,21 +30,16 @@ func TestRunInvalidConfiguration(t *testing.T) {
 
 func TestRunSelfSignedListenerFailure(t *testing.T) {
 	settings := map[string]string{
-		"SSECS3PROXY_PROXY_ACCESS_KEY_ID":        "proxykey",
-		"SSECS3PROXY_PROXY_SECRET_ACCESS_KEY":    "proxysecret",
 		"SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID":     "upstreamkey",
 		"SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY": "upstreamsecret",
 		"SSECS3PROXY_UPSTREAM_ENDPOINT":          "http://127.0.0.1:1",
-		"SSECS3PROXY_KEY_BASE64":                 "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
-		"SSECS3PROXY_KEY_FILE":                   "",
-		"SSECS3PROXY_TLS_CERT_FILE":              "",
-		"SSECS3PROXY_TLS_KEY_FILE":               "",
+		"SSECS3PROXY_UPSTREAM_REGION":            "garage",
+		"SSECS3PROXY_SSEC_KEY_BASE64":            "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		"SSECS3PROXY_TLS_SELF_SIGNED":            "true",
 		"SSECS3PROXY_LISTEN_ADDR":                "127.0.0.1:0",
 		"SSECS3PROXY_ADMIN_ADDR":                 "127.0.0.1:-1",
 		"SSECS3PROXY_LOG_LEVEL":                  "info",
 		"SSECS3PROXY_LOG_FORMAT":                 "json",
-		"SSECS3PROXY_EXISTING_SSEC_MODE":         "PASSTHROUGH",
 	}
 	for name, value := range settings {
 		t.Setenv(name, value)

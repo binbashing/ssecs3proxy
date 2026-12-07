@@ -53,7 +53,6 @@ The suite covers:
 - Range and metadata operations
 - Special-character keys and prefix listing
 - Presigned URLs and bad credentials
-- PASSTHROUGH SSE-C keys
-- ENFORCE SSE-C rejection
-- Batch and single-object deletion
-- Proxy readiness and metrics
+- Client-supplied SSE-C rejection
+- Direct Garage versus proxy SSE-C parity using the same credentials
+- Same-key cross-bucket copy

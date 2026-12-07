@@ -40,6 +40,7 @@ type reqInfo struct {
 	injected     bool
 	destInjected bool
 	copyInjected bool
+	copySource   string
 	payloadHash  string
 }
 
@@ -64,12 +65,22 @@ func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Pro
 	}
 	p := &Proxy{
 		cfg: cfg, log: log,
-		verifier: &sigv4.Verifier{AccessKeyID: cfg.ProxyAccessKeyID, SecretAccessKey: cfg.ProxySecretAccessKey},
+		verifier: &sigv4.Verifier{AccessKeyID: cfg.UpstreamAccessKeyID, SecretAccessKey: cfg.UpstreamSecretAccessKey},
 		signer: v4.NewSigner(func(o *v4.SignerOptions) {
 			o.DisableURIPathEscaping = true
 		}),
 		creds:   aws.Credentials{AccessKeyID: cfg.UpstreamAccessKeyID, SecretAccessKey: cfg.UpstreamSecretAccessKey},
 		Metrics: NewMetrics(),
+	}
+	p.initReverseProxy(transport)
+	return p
+}
+
+func (p *Proxy) initReverseProxy(transport http.RoundTripper) {
+	if transport == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DisableCompression = true
+		transport = t
 	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite:       p.rewrite,
@@ -80,7 +91,6 @@ func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Pro
 			writeError(w, r, http.StatusBadGateway, "BadGateway", "upstream request failed")
 		},
 	}
-	return p
 }
 
 type statusWriter struct {
@@ -140,32 +150,38 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	}
 	info.presign = res.Presigned
 	info.payloadHash = res.PayloadHash
+	if info.op.Name == s3op.Unknown {
+		writeError(w, r, http.StatusNotImplemented, "NotImplemented", "operation is not supported")
+		return
+	}
+	if hasSSECHeaders(r.Header) {
+		writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+			"client-supplied SSE-C headers are not allowed")
+		return
+	}
 
 	if info.op.InjectSSEC {
-		destinationPresent := r.Header.Get(hAlgo) != "" || r.Header.Get(hKey) != "" || r.Header.Get(hKeyMD5) != ""
-		if destinationPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
-			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
-				"client-supplied SSE-C headers are not allowed")
-			return
-		}
-		if !destinationPresent {
-			info.destInjected = true
-		}
+		info.destInjected = true
 
 		if info.op.InjectCopySource {
-			copyPresent := r.Header.Get(hCopyAlgo) != "" || r.Header.Get(hCopyKey) != "" || r.Header.Get(hCopyKeyMD5) != ""
-			if copyPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
-				writeError(w, r, http.StatusBadRequest, "InvalidRequest",
-					"client-supplied SSE-C headers are not allowed")
-				return
-			}
-			if !copyPresent {
-				info.copyInjected = true
-			}
+			info.copyInjected = true
 		}
-		info.injected = info.destInjected || info.copyInjected
 	}
+	info.injected = info.destInjected || info.copyInjected
 	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, info)))
+}
+
+func hasSSECHeaders(header http.Header) bool {
+	prohibited := map[string]bool{
+		strings.ToLower(hAlgo): true, strings.ToLower(hKey): true, strings.ToLower(hKeyMD5): true,
+		strings.ToLower(hCopyAlgo): true, strings.ToLower(hCopyKey): true, strings.ToLower(hCopyKeyMD5): true,
+	}
+	for name := range header {
+		if prohibited[strings.ToLower(name)] {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
