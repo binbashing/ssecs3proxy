@@ -21,6 +21,9 @@ const (
 	maxDocumentSize        = 1 << 20
 )
 
+// ErrNotFound reports that the managed configuration object does not exist yet.
+var ErrNotFound = errors.New("managed configuration not found")
+
 // ErrConflict reports that the configuration changed after it was read.
 var ErrConflict = errors.New("managed configuration changed")
 
@@ -77,6 +80,10 @@ func (s *S3ObjectStore) ETag(ctx context.Context) (string, error) {
 		Key:    aws.String(s.key),
 	})
 	if err != nil {
+		var responseErr *smithyhttp.ResponseError
+		if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == 404 {
+			return "", ErrNotFound
+		}
 		return "", fmt.Errorf("head managed configuration: %w", err)
 	}
 	return aws.ToString(output.ETag), nil
@@ -142,8 +149,39 @@ func NewManager(store ObjectStore, encryptionKey []byte, refreshEvery time.Durat
 
 // Load fetches, authenticates, decrypts, and publishes the initial configuration.
 func (m *Manager) Load(ctx context.Context) error {
-	_, err := m.Refresh(ctx)
-	return err
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	remoteETag, err := m.store.ETag(ctx)
+	if errors.Is(err, ErrNotFound) {
+		m.mu.Lock()
+		m.document = Document{Version: CurrentVersion}
+		m.etag = ""
+		m.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body, etag, err := m.store.Get(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := decodeStoredDocument(body)
+	if err != nil {
+		return err
+	}
+	document, err := OpenDocument(stored, m.encryptionKey)
+	if err != nil {
+		return err
+	}
+	if etag != remoteETag {
+		return ErrConflict
+	}
+	m.mu.Lock()
+	m.document = document
+	m.etag = etag
+	m.mu.Unlock()
+	return nil
 }
 
 // Current returns a copy of the active decrypted snapshot.

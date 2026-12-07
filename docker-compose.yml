@@ -1,5 +1,4 @@
-# Local test: ssecs3proxy in front of MinIO (swap for GarageHQ as needed).
-# Key below is for local testing only: generate your own with `openssl rand -base64 32`.
+# Local test: ssecs3proxy with a managed config object in MinIO.
 services:
   minio:
     image: minio/minio
@@ -13,14 +12,13 @@ services:
     build: .
     depends_on: [minio]
     ports: ["8080:8080", "9090:9090"]
-    volumes:
-      - ./key.b64:/keys/key.b64:ro
     environment:
-      SSECS3PROXY_KEY_FILE: /keys/key.b64
-      SSECS3PROXY_PROXY_ACCESS_KEY_ID: proxykey
-      SSECS3PROXY_PROXY_SECRET_ACCESS_KEY: proxysecret
-      SSECS3PROXY_UPSTREAM_ENDPOINT: http://minio:9000
-      SSECS3PROXY_UPSTREAM_REGION: us-east-1
-      SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID: upstreamkey
-      SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY: upstreamsecret123
+      SSECS3PROXY_CONFIG_ENDPOINT: http://minio:9000
+      SSECS3PROXY_CONFIG_BUCKET: ssecs3proxy-config
+      SSECS3PROXY_CONFIG_OBJECT: managed-config.json
+      SSECS3PROXY_CONFIG_REGION: us-east-1
+      SSECS3PROXY_CONFIG_ACCESS_KEY_ID: upstreamkey
+      SSECS3PROXY_CONFIG_SECRET_ACCESS_KEY: upstreamsecret123
+      SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64: ${SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64:?set to openssl rand -base64 32}
+      SSECS3PROXY_ADMIN_TOKEN: ${SSECS3PROXY_ADMIN_TOKEN:?set a private admin bearer token}
       SSECS3PROXY_LOG_LEVEL: info

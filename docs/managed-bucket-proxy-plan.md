@@ -2,8 +2,9 @@
 
 ## Status
 
-Design plan only. The managed-bucket redesign described here is not implemented.
-The current proxy still uses global proxy and upstream credentials.
+Implemented across phases 1-7. The binary uses managed-bucket configuration and
+does not support the previous global-credential runtime mode. The legacy internal
+constructors remain for focused unit fixtures only.
 
 ## Goal
 
@@ -118,24 +119,24 @@ rules.
 
 ## Implementation Phases
 
-1. Define schema types, strict validation, AES-GCM envelope encoding, and unit
+1. [Complete] Define schema types, strict validation, AES-GCM envelope encoding, and unit
    tests for round trips, malformed data, tampering, nonce handling, and
    associated-data binding.
-2. Implement the Garage config-object store with bootstrap configuration,
+2. [Complete] Implement the Garage config-object store with bootstrap configuration,
    startup loading, ETag polling at one-minute intervals, serialized updates,
    and safe snapshot replacement.
-3. Implement authenticated admin API routes for bucket create/update/list/delete
+3. [Complete] Implement authenticated admin API routes for bucket create/update/list/delete
    and reload, with redaction, request limits, and API tests.
-4. Refactor request authentication and routing to select per-bucket Garage
+4. [Complete] Refactor request authentication and routing to select per-bucket Garage
    credentials, enforce fail-closed classification, reject client SSE-C
    headers, inject configured keys, map buckets, and re-sign upstream requests.
-5. Implement cross-bucket `CopyObject` and multipart-copy handling with separate
+5. [Complete] Implement cross-bucket `CopyObject` and multipart-copy handling with separate
    source and destination bucket keys.
-6. Add Garage integration coverage for the direct-versus-proxy acceptance goal,
+6. [Complete] Add Garage integration coverage for the direct-versus-proxy acceptance goal,
    same-identity authorization, no-key direct read failure, SSE-C rejection,
    cross-bucket rotation copies, multipart copies, unknown operations, admin
    authorization, encrypted persistence, and replica refresh.
-7. Update deployment examples and user documentation, run formatting, vet, unit
+7. [Complete] Update deployment examples and user documentation, run formatting, vet, unit
    race tests, integration tests, and the coverage gate. Do not retain a legacy
    global-credential configuration mode; this is a deliberate model change.
 

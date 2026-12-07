@@ -2,7 +2,6 @@
 package config
 
 import (
-	"crypto/md5" //nolint:gosec // MD5 is mandated by the S3 SSE-C protocol.
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -40,6 +39,22 @@ type Config struct {
 	LogLevel slog.Level
 	// LogFormat selects JSON or text output.
 	LogFormat string
+	// ManagedConfigEndpoint is the S3 endpoint containing the encrypted config object.
+	ManagedConfigEndpoint *url.URL
+	// ManagedConfigBucket is the bucket containing the config object.
+	ManagedConfigBucket string
+	// ManagedConfigObject is the config object key.
+	ManagedConfigObject string
+	// ManagedConfigRegion is the SigV4 region for config-bucket requests.
+	ManagedConfigRegion string
+	// ManagedConfigAccessKeyID authenticates config-bucket requests.
+	ManagedConfigAccessKeyID string
+	// ManagedConfigSecretAccessKey signs config-bucket requests.
+	ManagedConfigSecretAccessKey string
+	// ManagedConfigEncryptionKey decrypts the stored configuration.
+	ManagedConfigEncryptionKey []byte
+	// AdminToken authenticates managed configuration requests.
+	AdminToken string
 
 	// ProxyAccessKeyID is the access key clients use to authenticate to the proxy.
 	ProxyAccessKeyID string
@@ -82,18 +97,24 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		return def
 	}
 	c := &Config{
-		ListenAddr:              get("LISTEN_ADDR", ":8080"),
-		AdminAddr:               get("ADMIN_ADDR", ":9090"),
-		TLSCertFile:             get("TLS_CERT_FILE", ""),
-		TLSKeyFile:              get("TLS_KEY_FILE", ""),
-		LogFormat:               strings.ToLower(get("LOG_FORMAT", "json")),
-		ProxyAccessKeyID:        get("PROXY_ACCESS_KEY_ID", ""),
-		ProxySecretAccessKey:    get("PROXY_SECRET_ACCESS_KEY", ""),
-		UpstreamRegion:          get("UPSTREAM_REGION", "us-east-1"),
-		UpstreamAccessKeyID:     get("UPSTREAM_ACCESS_KEY_ID", ""),
-		UpstreamSecretAccessKey: get("UPSTREAM_SECRET_ACCESS_KEY", ""),
-		ExistingSSECMode:        ExistingSSECMode(strings.ToUpper(get("EXISTING_SSEC_MODE", string(ModePassthrough)))),
-		EnableMetrics:           strings.EqualFold(get("ENABLE_METRICS", "true"), "true"),
+		ListenAddr:                   get("LISTEN_ADDR", ":8080"),
+		AdminAddr:                    get("ADMIN_ADDR", ":9090"),
+		TLSCertFile:                  get("TLS_CERT_FILE", ""),
+		TLSKeyFile:                   get("TLS_KEY_FILE", ""),
+		LogFormat:                    strings.ToLower(get("LOG_FORMAT", "json")),
+		ProxyAccessKeyID:             get("PROXY_ACCESS_KEY_ID", ""),
+		ProxySecretAccessKey:         get("PROXY_SECRET_ACCESS_KEY", ""),
+		UpstreamRegion:               get("UPSTREAM_REGION", "us-east-1"),
+		UpstreamAccessKeyID:          get("UPSTREAM_ACCESS_KEY_ID", ""),
+		UpstreamSecretAccessKey:      get("UPSTREAM_SECRET_ACCESS_KEY", ""),
+		ExistingSSECMode:             ExistingSSECMode(strings.ToUpper(get("EXISTING_SSEC_MODE", string(ModePassthrough)))),
+		EnableMetrics:                strings.EqualFold(get("ENABLE_METRICS", "true"), "true"),
+		ManagedConfigBucket:          get("CONFIG_BUCKET", ""),
+		ManagedConfigObject:          get("CONFIG_OBJECT", "managed-config.json"),
+		ManagedConfigRegion:          get("CONFIG_REGION", "garage"),
+		ManagedConfigAccessKeyID:     get("CONFIG_ACCESS_KEY_ID", ""),
+		ManagedConfigSecretAccessKey: get("CONFIG_SECRET_ACCESS_KEY", ""),
+		AdminToken:                   get("ADMIN_TOKEN", ""),
 	}
 
 	var errs []error
@@ -121,10 +142,12 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		errs = append(errs, errors.New("SSECS3PROXY_EXISTING_SSEC_MODE must be PASSTHROUGH or ENFORCE"))
 	}
 	for _, r := range []struct{ name, val string }{
-		{"PROXY_ACCESS_KEY_ID", c.ProxyAccessKeyID},
-		{"PROXY_SECRET_ACCESS_KEY", c.ProxySecretAccessKey},
-		{"UPSTREAM_ACCESS_KEY_ID", c.UpstreamAccessKeyID},
-		{"UPSTREAM_SECRET_ACCESS_KEY", c.UpstreamSecretAccessKey},
+		{"CONFIG_BUCKET", c.ManagedConfigBucket},
+		{"CONFIG_OBJECT", c.ManagedConfigObject},
+		{"CONFIG_REGION", c.ManagedConfigRegion},
+		{"CONFIG_ACCESS_KEY_ID", c.ManagedConfigAccessKeyID},
+		{"CONFIG_SECRET_ACCESS_KEY", c.ManagedConfigSecretAccessKey},
+		{"ADMIN_TOKEN", c.AdminToken},
 	} {
 		if r.val == "" {
 			errs = append(errs, fmt.Errorf("SSECS3PROXY_%s is required", r.name))
@@ -136,45 +159,20 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		}
 	}
 
-	ep := get("UPSTREAM_ENDPOINT", "")
+	ep := get("CONFIG_ENDPOINT", "")
 	if u, err := url.Parse(ep); err != nil || ep == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		errs = append(errs, errors.New("SSECS3PROXY_UPSTREAM_ENDPOINT must be an http(s) URL"))
+		errs = append(errs, errors.New("SSECS3PROXY_CONFIG_ENDPOINT must be an http(s) URL"))
 	} else {
-		c.UpstreamEndpoint = u
+		c.ManagedConfigEndpoint = u
 	}
 
-	key, err := loadKey(getenv("SSECS3PROXY_KEY_BASE64"), getenv("SSECS3PROXY_KEY_FILE"))
+	key, err := base64.StdEncoding.DecodeString(get("CONFIG_ENCRYPTION_KEY_BASE64", ""))
 	if err != nil {
-		errs = append(errs, err)
+		errs = append(errs, errors.New("SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64 is not valid base64"))
+	} else if len(key) != 32 {
+		errs = append(errs, fmt.Errorf("SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64 must decode to 32 bytes, got %d", len(key)))
 	} else {
-		c.Key = key
-		c.KeyBase64 = base64.StdEncoding.EncodeToString(key)
-		sum := md5.Sum(key) //nolint:gosec
-		c.KeyMD5 = base64.StdEncoding.EncodeToString(sum[:])
+		c.ManagedConfigEncryptionKey = key
 	}
 	return c, errors.Join(errs...)
-}
-
-func loadKey(b64, file string) ([]byte, error) {
-	b64, file = strings.TrimSpace(b64), strings.TrimSpace(file)
-	switch {
-	case b64 != "" && file != "":
-		return nil, errors.New("set only one of SSECS3PROXY_KEY_BASE64 and SSECS3PROXY_KEY_FILE")
-	case b64 == "" && file == "":
-		return nil, errors.New("one of SSECS3PROXY_KEY_BASE64 or SSECS3PROXY_KEY_FILE is required")
-	case file != "":
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("reading SSECS3PROXY_KEY_FILE: %w", err)
-		}
-		b64 = strings.TrimSpace(string(data))
-	}
-	key, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return nil, errors.New("encryption key is not valid base64")
-	}
-	if len(key) != 32 {
-		return nil, fmt.Errorf("encryption key must be 32 bytes, got %d", len(key))
-	}
-	return key, nil
 }

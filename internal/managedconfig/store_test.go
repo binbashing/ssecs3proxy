@@ -33,7 +33,7 @@ func (s *memoryStore) ETag(context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.etag == "" {
-		return "", nil
+		return "", ErrNotFound
 	}
 	return s.etag, nil
 }
@@ -66,6 +66,24 @@ func seedStore(t *testing.T, store *memoryStore, document Document) string {
 	store.body = body
 	store.etag = "etag-1"
 	return store.etag
+}
+
+func TestManagerLoadsMissingInitialDocumentAsEmpty(t *testing.T) {
+	store := &memoryStore{}
+	manager, err := NewManager(store, testEncryptionKey(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	document, etag := manager.Current()
+	if document.Version != CurrentVersion || len(document.Buckets) != 0 || etag != "" {
+		t.Fatalf("unexpected bootstrap snapshot: %+v etag=%q", document, etag)
+	}
+	if _, err := manager.Save(context.Background(), testDocument(), etag); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestManagerLoadAndRefresh(t *testing.T) {
