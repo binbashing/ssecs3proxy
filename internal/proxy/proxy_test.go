@@ -61,7 +61,6 @@ func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captu
 	}
 	key := make([]byte, 32)
 	cfg := &config.Config{
-		ProxyAccessKeyID: "PK", ProxySecretAccessKey: "PS",
 		UpstreamEndpoint: u, UpstreamRegion: "us-east-1",
 		UpstreamAccessKeyID: "UPK", UpstreamSecretAccessKey: "UPS",
 		KeyBase64: base64.StdEncoding.EncodeToString(key), KeyMD5: "md5val",
@@ -98,7 +97,7 @@ func do(t *testing.T, base, method, target, body string, hdr map[string]string, 
 	return resp
 }
 
-var _goodCredentials = aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "PS"}
+var _goodCredentials = aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "UPS"}
 
 func TestInjection(t *testing.T) {
 	px, got, _ := setup(t, config.ModePassthrough)
@@ -179,7 +178,7 @@ func TestUpstreamErrorPassthrough(t *testing.T) {
 
 func TestAuthRejected(t *testing.T) {
 	px, got, _ := setup(t, config.ModePassthrough)
-	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "PK", SecretAccessKey: "wrong"})
+	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "wrong"})
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
