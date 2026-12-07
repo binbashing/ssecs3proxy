@@ -356,6 +356,78 @@ func TestPutHeadGetListAndEncryption(t *testing.T) {
 	require.Equal(t, body, directGetWithKey(t, bucket, "roundtrip.txt"))
 }
 
+func TestDirectAndProxySSECParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bucket := createBucket(t)
+	body := []byte("same credentials, same SSE-C key")
+	customerMD5 := md5.Sum(_customerKey)
+
+	_, err := _garageDirect.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("direct.txt"), Body: bytes.NewReader(body),
+		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(_customerKeyBase64),
+		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(customerMD5[:])),
+	})
+	require.NoError(t, err)
+	_, err = _proxyClient.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("proxy.txt"), Body: bytes.NewReader(body),
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, body, getBytes(t, bucket, "direct.txt"))
+	require.Equal(t, body, directGetWithKey(t, bucket, "proxy.txt"))
+	require.Error(t, directGetWithoutKey(t, bucket, "direct.txt"))
+	require.Error(t, directGetWithoutKey(t, bucket, "proxy.txt"))
+}
+
+func TestBucketLifecycleAndCrossBucketCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	deniedBucket := bucketFor(t)
+	_, directErr := _garageDirect.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(deniedBucket)})
+	_, proxyErr := _proxyClient.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(deniedBucket)})
+	require.Error(t, directErr)
+	require.Error(t, proxyErr)
+	var directAPIError, proxyAPIError smithy.APIError
+	require.ErrorAs(t, directErr, &directAPIError)
+	require.ErrorAs(t, proxyErr, &proxyAPIError)
+	require.Equal(t, directAPIError.ErrorCode(), proxyAPIError.ErrorCode())
+
+	sourceBucket := createBucket(t)
+	destinationBucket := createBucket(t)
+
+	buckets, err := _proxyClient.ListBuckets(ctx, &s3.ListBucketsInput{})
+	require.NoError(t, err)
+	found := map[string]bool{}
+	for _, bucket := range buckets.Buckets {
+		found[aws.ToString(bucket.Name)] = true
+	}
+	require.True(t, found[sourceBucket])
+	require.True(t, found[destinationBucket])
+
+	body := []byte("cross-bucket copy uses the global key")
+	_, err = _proxyClient.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(sourceBucket), Key: aws.String("source.txt"), Body: bytes.NewReader(body),
+	})
+	require.NoError(t, err)
+	_, err = _proxyClient.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket: aws.String(destinationBucket), Key: aws.String("destination.txt"),
+		CopySource: aws.String(sourceBucket + "/source.txt"),
+	})
+	require.NoError(t, err)
+
+	out, err := _proxyClient.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(destinationBucket), Key: aws.String("destination.txt"),
+	})
+	require.NoError(t, err)
+	copied, err := io.ReadAll(out.Body)
+	out.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, body, copied)
+	require.Error(t, directGetWithoutKey(t, destinationBucket, "destination.txt"))
+	require.Equal(t, body, directGetWithKey(t, destinationBucket, "destination.txt"))
+}
+
 func TestCopyObject(t *testing.T) {
 	t.Parallel()
 	bucket := createBucket(t)
