@@ -252,6 +252,28 @@ func TestUnknownOperationRejectedAfterAuthentication(t *testing.T) {
 	}
 }
 
+func TestMetricsAndReady(t *testing.T) {
+	metrics := NewMetrics()
+	metrics.observe("PutObject", http.StatusOK, true, 25*time.Millisecond)
+	recorder := httptest.NewRecorder()
+	metrics.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), `ssecs3proxy_requests_total`) {
+		t.Fatalf("metrics body missing request counter: %s", recorder.Body.String())
+	}
+
+	ready := &Ready{}
+	if ready.Get() {
+		t.Fatal("new readiness should be false")
+	}
+	ready.Set(true)
+	if !ready.Get() {
+		t.Fatal("readiness did not become true")
+	}
+}
+
 func TestVirtualHostedAndPresigned(t *testing.T) {
 	px, got, cfg := setup(t)
 	cfg.VirtualHostDomains = []string{"s3.test"}
