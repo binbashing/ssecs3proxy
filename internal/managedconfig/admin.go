@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -104,21 +103,19 @@ func (a *Admin) putBucket(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 
-	document, etag := a.manager.Current()
-	document.Version = CurrentVersion
 	updated := false
-	for i := range document.Buckets {
-		if document.Buckets[i].Name == name {
-			document.Buckets[i] = bucket
-			updated = true
-			break
+	newETag, err := a.manager.Mutate(r.Context(), func(document Document) (Document, error) {
+		document.Version = CurrentVersion
+		for i := range document.Buckets {
+			if document.Buckets[i].Name == name {
+				document.Buckets[i] = bucket
+				updated = true
+				return document, nil
+			}
 		}
-	}
-	if !updated {
 		document.Buckets = append(document.Buckets, bucket)
-	}
-
-	newETag, err := a.manager.Save(r.Context(), document, etag)
+		return document, nil
+	})
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -131,25 +128,28 @@ func (a *Admin) putBucket(w http.ResponseWriter, r *http.Request, name string) {
 }
 
 func (a *Admin) deleteBucket(w http.ResponseWriter, r *http.Request, name string) {
-	document, etag := a.manager.Current()
-	index := -1
-	for i := range document.Buckets {
-		if document.Buckets[i].Name == name {
-			index = i
-			break
+	_, err := a.manager.Mutate(r.Context(), func(document Document) (Document, error) {
+		for i := range document.Buckets {
+			if document.Buckets[i].Name != name {
+				continue
+			}
+			if len(document.Buckets) == 1 {
+				return Document{}, errLastManagedBucket
+			}
+			document.Buckets = append(document.Buckets[:i], document.Buckets[i+1:]...)
+			return document, nil
 		}
-	}
-	if index < 0 {
-		writeAdminError(w, http.StatusNotFound, "bucket not found")
-		return
-	}
-	if len(document.Buckets) == 1 {
-		writeAdminError(w, http.StatusConflict, "the managed configuration must retain at least one bucket")
-		return
-	}
-	document.Buckets = append(document.Buckets[:index], document.Buckets[index+1:]...)
-	if _, err := a.manager.Save(r.Context(), document, etag); err != nil {
-		writeManagerError(w, err)
+		return Document{}, errManagedBucketNotFound
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, errManagedBucketNotFound):
+			writeAdminError(w, http.StatusNotFound, "bucket not found")
+		case errors.Is(err, errLastManagedBucket):
+			writeAdminError(w, http.StatusConflict, "the managed configuration must retain at least one bucket")
+		default:
+			writeManagerError(w, err)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -253,4 +253,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-var _ fmt.Stringer
+var (
+	errManagedBucketNotFound = errors.New("managed bucket not found")
+	errLastManagedBucket     = errors.New("cannot remove the last managed bucket")
+)
