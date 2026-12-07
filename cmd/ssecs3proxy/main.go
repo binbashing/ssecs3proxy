@@ -20,11 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/binbashing/ssecs3proxy/internal/config"
-	"github.com/binbashing/ssecs3proxy/internal/managedconfig"
 	"github.com/binbashing/ssecs3proxy/internal/proxy"
 )
 
@@ -67,36 +63,7 @@ func run() int {
 		}
 	}
 
-	configClient := s3.New(s3.Options{
-		BaseEndpoint: aws.String(cfg.ManagedConfigEndpoint.String()),
-		Region:       cfg.ManagedConfigRegion,
-		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(
-			cfg.ManagedConfigAccessKeyID, cfg.ManagedConfigSecretAccessKey, "",
-		)),
-		UsePathStyle:               true,
-		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
-		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
-	})
-	store := managedconfig.NewS3ObjectStore(configClient, cfg.ManagedConfigBucket, cfg.ManagedConfigObject)
-	manager, err := managedconfig.NewManager(store, cfg.ManagedConfigEncryptionKey, managedconfig.DefaultRefreshInterval)
-	if err != nil {
-		log.Error("managed configuration initialization failed", "error", err)
-		return 1
-	}
-	startupCtx, startupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if err := manager.Load(startupCtx); err != nil {
-		startupCancel()
-		log.Error("managed configuration load failed", "error", err)
-		return 1
-	}
-	startupCancel()
-	managedAdmin, err := managedconfig.NewAdmin(manager, cfg.AdminToken)
-	if err != nil {
-		log.Error("managed admin initialization failed", "error", err)
-		return 1
-	}
-
-	p := proxy.NewManaged(manager, cfg.VirtualHostDomains, log, nil)
+	p := proxy.New(cfg, log, nil)
 	ready := &proxy.Ready{}
 
 	admin := http.NewServeMux()
@@ -111,7 +78,6 @@ func run() int {
 	if cfg.EnableMetrics {
 		admin.Handle("/metrics", p.Metrics)
 	}
-	admin.Handle("/admin/", managedAdmin)
 
 	servers := []*http.Server{
 		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second},

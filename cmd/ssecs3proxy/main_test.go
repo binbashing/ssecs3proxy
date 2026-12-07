@@ -14,11 +14,10 @@ import (
 )
 
 func TestRunInvalidConfiguration(t *testing.T) {
-	t.Setenv("SSECS3PROXY_CONFIG_ACCESS_KEY_ID", "")
-	t.Setenv("SSECS3PROXY_CONFIG_SECRET_ACCESS_KEY", "")
-	t.Setenv("SSECS3PROXY_CONFIG_ENDPOINT", "")
-	t.Setenv("SSECS3PROXY_CONFIG_BUCKET", "")
-	t.Setenv("SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64", "")
+	t.Setenv("SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID", "")
+	t.Setenv("SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY", "")
+	t.Setenv("SSECS3PROXY_UPSTREAM_ENDPOINT", "")
+	t.Setenv("SSECS3PROXY_SSEC_KEY_BASE64", "")
 	t.Setenv("SSECS3PROXY_ADMIN_TOKEN", "")
 	t.Setenv("SSECS3PROXY_TLS_SELF_SIGNED", "true")
 	t.Setenv("SSECS3PROXY_LISTEN_ADDR", "127.0.0.1:0")
@@ -33,20 +32,18 @@ func TestRunInvalidConfiguration(t *testing.T) {
 
 func TestRunSelfSignedListenerFailure(t *testing.T) {
 	settings := map[string]string{
-		"SSECS3PROXY_CONFIG_ACCESS_KEY_ID":         "configkey",
-		"SSECS3PROXY_CONFIG_SECRET_ACCESS_KEY":     "configsecret",
-		"SSECS3PROXY_CONFIG_ENDPOINT":              "http://127.0.0.1:1",
-		"SSECS3PROXY_CONFIG_BUCKET":                "config",
-		"SSECS3PROXY_CONFIG_OBJECT":                "managed.json",
-		"SSECS3PROXY_CONFIG_REGION":                "garage",
-		"SSECS3PROXY_CONFIG_ENCRYPTION_KEY_BASE64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
-		"SSECS3PROXY_ADMIN_TOKEN":                  "admin-token",
-		"SSECS3PROXY_TLS_SELF_SIGNED":              "true",
-		"SSECS3PROXY_LISTEN_ADDR":                  "127.0.0.1:0",
-		"SSECS3PROXY_ADMIN_ADDR":                   "127.0.0.1:-1",
-		"SSECS3PROXY_LOG_LEVEL":                    "info",
-		"SSECS3PROXY_LOG_FORMAT":                   "json",
-		"SSECS3PROXY_EXISTING_SSEC_MODE":           "PASSTHROUGH",
+		"SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID":     "upstreamkey",
+		"SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY": "upstreamsecret",
+		"SSECS3PROXY_UPSTREAM_ENDPOINT":          "http://127.0.0.1:1",
+		"SSECS3PROXY_UPSTREAM_REGION":            "garage",
+		"SSECS3PROXY_SSEC_KEY_BASE64":            "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"SSECS3PROXY_ADMIN_TOKEN":                "admin-token",
+		"SSECS3PROXY_TLS_SELF_SIGNED":            "true",
+		"SSECS3PROXY_LISTEN_ADDR":                "127.0.0.1:0",
+		"SSECS3PROXY_ADMIN_ADDR":                 "127.0.0.1:-1",
+		"SSECS3PROXY_LOG_LEVEL":                  "info",
+		"SSECS3PROXY_LOG_FORMAT":                 "json",
+		"SSECS3PROXY_EXISTING_SSEC_MODE":         "PASSTHROUGH",
 	}
 	for name, value := range settings {
 		t.Setenv(name, value)
