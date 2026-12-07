@@ -206,6 +206,31 @@ func TestClientSSECRejected(t *testing.T) {
 	}
 }
 
+func TestSSECHeaderPresence(t *testing.T) {
+	tests := []http.Header{
+		{hAlgo: []string{""}},
+		{hKey: []string{"", "client-key"}},
+		{"x-amz-server-side-encryption-customer-key-md5": []string{""}},
+		{"X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key": []string{""}},
+	}
+	for _, header := range tests {
+		if !hasSSECHeaders(header) {
+			t.Fatalf("SSE-C header not detected: %v", header)
+		}
+	}
+	if hasSSECHeaders(http.Header{"X-Amz-Meta-Note": []string{""}}) {
+		t.Fatal("non-SSE-C header detected")
+	}
+}
+
+func TestEmptyClientSSECHeaderRejected(t *testing.T) {
+	px, got, _ := setup(t)
+	resp := do(t, px.URL, "DELETE", "/b/k", "", map[string]string{hCopyAlgo: ""}, _goodCredentials)
+	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
+		t.Fatalf("expected empty SSE-C header rejection, got %d", resp.StatusCode)
+	}
+}
+
 func TestCopyAlwaysUsesConfiguredKey(t *testing.T) {
 	px, got, cfg := setup(t)
 	resp := do(t, px.URL, http.MethodPut, "/b/k", "", map[string]string{"X-Amz-Copy-Source": "/b/src"}, _goodCredentials)
@@ -243,12 +268,17 @@ func TestBucketOperationsPassThrough(t *testing.T) {
 
 func TestUnknownOperationRejectedAfterAuthentication(t *testing.T) {
 	px, got, _ := setup(t)
-	resp := do(t, px.URL, http.MethodPatch, "/b/k", "", nil, _goodCredentials)
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("status = %d", resp.StatusCode)
-	}
-	if got.method != "" {
-		t.Fatal("unknown operation reached upstream")
+	for _, request := range []struct{ method, target string }{
+		{http.MethodPatch, "/b/k"},
+		{http.MethodPut, "/b/k?restore"},
+	} {
+		resp := do(t, px.URL, request.method, request.target, "", nil, _goodCredentials)
+		if resp.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("%s %s status = %d", request.method, request.target, resp.StatusCode)
+		}
+		if got.method != "" {
+			t.Fatal("unsupported operation reached upstream")
+		}
 	}
 }
 

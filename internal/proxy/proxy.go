@@ -172,8 +172,12 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 }
 
 func hasSSECHeaders(header http.Header) bool {
-	for _, name := range []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5} {
-		if header.Get(name) != "" {
+	prohibited := map[string]bool{
+		strings.ToLower(hAlgo): true, strings.ToLower(hKey): true, strings.ToLower(hKeyMD5): true,
+		strings.ToLower(hCopyAlgo): true, strings.ToLower(hCopyKey): true, strings.ToLower(hCopyKeyMD5): true,
+	}
+	for name := range header {
+		if prohibited[strings.ToLower(name)] {
 			return true
 		}
 	}

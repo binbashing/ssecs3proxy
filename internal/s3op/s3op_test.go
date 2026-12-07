@@ -35,6 +35,10 @@ func TestClassify(t *testing.T) {
 		{name: "delete object", method: "DELETE", bucket: "b", key: "k", want: DeleteObject},
 		{name: "object acl", method: "GET", bucket: "b", key: "k", query: "acl", want: ObjectSubresource},
 		{name: "object tagging put", method: "PUT", bucket: "b", key: "k", query: "tagging", want: ObjectSubresource},
+		{name: "object restore post", method: "POST", bucket: "b", key: "k", query: "restore", want: ObjectSubresource},
+		{name: "object restore put rejected", method: "PUT", bucket: "b", key: "k", query: "restore", want: Unknown},
+		{name: "object select post", method: "POST", bucket: "b", key: "k", query: "select", want: ObjectSubresource},
+		{name: "object select get rejected", method: "GET", bucket: "b", key: "k", query: "select", want: Unknown, inject: false},
 		{name: "get object attributes", method: "GET", bucket: "b", key: "k", query: "attributes", want: GetObject, inject: true},
 	}
 	for _, tc := range tests {
