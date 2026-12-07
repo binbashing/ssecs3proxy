@@ -191,7 +191,22 @@ func (m *Manager) Refresh(ctx context.Context) (bool, error) {
 func (m *Manager) Save(ctx context.Context, document Document, expectedETag string) (string, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	return m.save(ctx, document, expectedETag)
+}
 
+// Mutate atomically updates and persists the current decrypted snapshot.
+func (m *Manager) Mutate(ctx context.Context, mutate func(Document) (Document, error)) (string, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	document := cloneDocument(m.document)
+	updated, err := mutate(document)
+	if err != nil {
+		return "", err
+	}
+	return m.save(ctx, updated, m.etag)
+}
+
+func (m *Manager) save(ctx context.Context, document Document, expectedETag string) (string, error) {
 	stored, err := SealDocument(document, m.encryptionKey)
 	if err != nil {
 		return "", err
