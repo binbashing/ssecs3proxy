@@ -26,7 +26,7 @@ type captured struct {
 	verifyErr           error
 }
 
-func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captured, *config.Config) {
+func setup(t *testing.T) (*httptest.Server, *captured, *config.Config) {
 	t.Helper()
 	var mu sync.Mutex
 	got := &captured{}
@@ -64,7 +64,6 @@ func setup(t *testing.T, mode config.ExistingSSECMode) (*httptest.Server, *captu
 		UpstreamEndpoint: u, UpstreamRegion: "us-east-1",
 		UpstreamAccessKeyID: "UPK", UpstreamSecretAccessKey: "UPS",
 		KeyBase64: base64.StdEncoding.EncodeToString(key), KeyMD5: "md5val",
-		ExistingSSECMode: mode,
 	}
 	px := httptest.NewServer(New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 	t.Cleanup(px.Close)
@@ -100,7 +99,7 @@ func do(t *testing.T, base, method, target, body string, hdr map[string]string, 
 var _goodCredentials = aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "UPS"}
 
 func TestInjection(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	copyH := map[string]string{"X-Amz-Copy-Source": "/b/src"}
 	tests := []struct {
 		name, method, target string
@@ -151,7 +150,7 @@ func TestInjection(t *testing.T) {
 }
 
 func TestPutStreamsBodyAndPreservesResponse(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "PUT", "/b/a%20b%2Bc", "payload", map[string]string{"Content-Type": "text/x"}, _goodCredentials)
 	if got.body != "payload" || got.hdr.Get("Content-Type") != "text/x" || got.path != "/b/a b+c" {
 		t.Fatalf("got %+v", got)
@@ -165,7 +164,7 @@ func TestPutStreamsBodyAndPreservesResponse(t *testing.T) {
 }
 
 func TestUpstreamErrorPassthrough(t *testing.T) {
-	px, _, _ := setup(t, config.ModePassthrough)
+	px, _, _ := setup(t)
 	resp := do(t, px.URL, "GET", "/b/missing", "", nil, _goodCredentials)
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -177,7 +176,7 @@ func TestUpstreamErrorPassthrough(t *testing.T) {
 }
 
 func TestAuthRejected(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "GET", "/b/k", "", nil, aws.Credentials{AccessKeyID: "UPK", SecretAccessKey: "wrong"})
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -199,19 +198,16 @@ func TestAuthRejected(t *testing.T) {
 	}
 }
 
-func TestExistingSSECModes(t *testing.T) {
-	h := map[string]string{hAlgo: "AES256", hKey: "clientkey", hKeyMD5: "clientmd5"}
-	for _, mode := range []config.ExistingSSECMode{config.ModePassthrough, config.ModeEnforce} {
-		px, got, _ := setup(t, mode)
-		resp := do(t, px.URL, "GET", "/b/k", "", h, _goodCredentials)
-		if resp.StatusCode != http.StatusBadRequest || got.method != "" {
-			t.Fatalf("mode %s: expected rejection, got %d", mode, resp.StatusCode)
-		}
+func TestClientSSECRejected(t *testing.T) {
+	px, got, _ := setup(t)
+	resp := do(t, px.URL, "GET", "/b/k", "", map[string]string{hAlgo: "AES256", hKey: "clientkey", hKeyMD5: "clientmd5"}, _goodCredentials)
+	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
+		t.Fatalf("expected rejection, got %d", resp.StatusCode)
 	}
 }
 
 func TestCopyAlwaysUsesConfiguredKey(t *testing.T) {
-	px, got, cfg := setup(t, config.ModePassthrough)
+	px, got, cfg := setup(t)
 	resp := do(t, px.URL, http.MethodPut, "/b/k", "", map[string]string{"X-Amz-Copy-Source": "/b/src"}, _goodCredentials)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
@@ -222,7 +218,7 @@ func TestCopyAlwaysUsesConfiguredKey(t *testing.T) {
 }
 
 func TestBucketOperationsPassThrough(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	tests := []struct{ method, target string }{
 		{http.MethodGet, "/"},
 		{http.MethodPut, "/new-bucket"},
@@ -246,7 +242,7 @@ func TestBucketOperationsPassThrough(t *testing.T) {
 }
 
 func TestUnknownOperationRejectedAfterAuthentication(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, http.MethodPatch, "/b/k", "", nil, _goodCredentials)
 	if resp.StatusCode != http.StatusNotImplemented {
 		t.Fatalf("status = %d", resp.StatusCode)
@@ -257,7 +253,7 @@ func TestUnknownOperationRejectedAfterAuthentication(t *testing.T) {
 }
 
 func TestVirtualHostedAndPresigned(t *testing.T) {
-	px, got, cfg := setup(t, config.ModePassthrough)
+	px, got, cfg := setup(t)
 	cfg.VirtualHostDomains = []string{"s3.test"}
 	// virtual-hosted: bucket in Host header
 	req, err := http.NewRequest("GET", px.URL+"/key", nil)
@@ -304,7 +300,7 @@ func TestVirtualHostedAndPresigned(t *testing.T) {
 }
 
 func TestOutboundQueryUsesPercentEncoding(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "GET", "/b/k?prefix=dir%20with%20space%2Fa%2Bb", "", nil, _goodCredentials)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
@@ -324,7 +320,7 @@ func TestCopySSECEnforceMode(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			px, got, _ := setup(t, config.ModeEnforce)
+			px, got, _ := setup(t)
 			resp := do(t, px.URL, "PUT", "/b/k", "", tc.hdr, _goodCredentials)
 			if resp.StatusCode != 400 || got.method != "" {
 				t.Fatalf("expected enforce rejection, got %d", resp.StatusCode)
@@ -334,7 +330,7 @@ func TestCopySSECEnforceMode(t *testing.T) {
 }
 
 func TestSpecialCharacterObjectPath(t *testing.T) {
-	px, got, _ := setup(t, config.ModePassthrough)
+	px, got, _ := setup(t)
 	resp := do(t, px.URL, "PUT", "/b/dir%20with%20space/a%2Bb%20%281%29.txt", "payload", map[string]string{"x-amz-meta-note": "hello  world"}, _goodCredentials)
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)

@@ -14,16 +14,6 @@ import (
 	"strings"
 )
 
-// ExistingSSECMode controls behaviour when a client already sends SSE-C headers.
-type ExistingSSECMode string
-
-const (
-	// ModePassthrough preserves client-supplied SSE-C headers and injects only missing headers.
-	ModePassthrough ExistingSSECMode = "PASSTHROUGH"
-	// ModeEnforce rejects requests containing client-supplied SSE-C headers.
-	ModeEnforce ExistingSSECMode = "ENFORCE"
-)
-
 // Config is the full proxy configuration.
 type Config struct {
 	// ListenAddr is the address for the S3 proxy listener.
@@ -41,10 +31,6 @@ type Config struct {
 	// LogFormat selects JSON or text output.
 	LogFormat string
 
-	// ProxyAccessKeyID is the access key clients use to authenticate to the proxy.
-	ProxyAccessKeyID string
-	// ProxySecretAccessKey is the secret paired with ProxyAccessKeyID.
-	ProxySecretAccessKey string
 	// VirtualHostDomains are base domains for virtual-hosted-style requests.
 	VirtualHostDomains []string
 
@@ -64,8 +50,6 @@ type Config struct {
 	// KeyMD5 is the standard-base64 MD5 digest required by SSE-C headers.
 	KeyMD5 string
 
-	// ExistingSSECMode controls how client-supplied SSE-C headers are handled.
-	ExistingSSECMode ExistingSSECMode
 	// EnableMetrics controls registration of the Prometheus metrics endpoint.
 	EnableMetrics bool
 }
@@ -87,12 +71,9 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		TLSCertFile:             get("TLS_CERT_FILE", ""),
 		TLSKeyFile:              get("TLS_KEY_FILE", ""),
 		LogFormat:               strings.ToLower(get("LOG_FORMAT", "json")),
-		ProxyAccessKeyID:        get("PROXY_ACCESS_KEY_ID", ""),
-		ProxySecretAccessKey:    get("PROXY_SECRET_ACCESS_KEY", ""),
 		UpstreamRegion:          get("UPSTREAM_REGION", "us-east-1"),
 		UpstreamAccessKeyID:     get("UPSTREAM_ACCESS_KEY_ID", ""),
 		UpstreamSecretAccessKey: get("UPSTREAM_SECRET_ACCESS_KEY", ""),
-		ExistingSSECMode:        ExistingSSECMode(strings.ToUpper(get("EXISTING_SSEC_MODE", string(ModePassthrough)))),
 		EnableMetrics:           strings.EqualFold(get("ENABLE_METRICS", "true"), "true"),
 	}
 
@@ -116,9 +97,6 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 	}
 	if c.LogFormat != "json" && c.LogFormat != "text" {
 		errs = append(errs, errors.New("SSECS3PROXY_LOG_FORMAT must be json or text"))
-	}
-	if c.ExistingSSECMode != ModePassthrough && c.ExistingSSECMode != ModeEnforce {
-		errs = append(errs, errors.New("SSECS3PROXY_EXISTING_SSEC_MODE must be PASSTHROUGH or ENFORCE"))
 	}
 	for _, r := range []struct{ name, val string }{
 		{"UPSTREAM_ACCESS_KEY_ID", c.UpstreamAccessKeyID},

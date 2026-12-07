@@ -27,7 +27,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/binbashing/ssecs3proxy/internal/config"
-	"github.com/binbashing/ssecs3proxy/internal/managedconfig"
 	"github.com/binbashing/ssecs3proxy/internal/proxy"
 	"github.com/stretchr/testify/require"
 	testcontainers "github.com/testcontainers/testcontainers-go"
@@ -37,8 +36,6 @@ import (
 const (
 	_garageImage       = "dxflrs/garage:v2.6.0"
 	_garageRegion      = "garage"
-	_proxyAccessKey    = "proxyaccesskey"
-	_proxySecretKey    = "proxysecret"
 	_garageAccessKey   = "GK0123456789abcdef01234567"
 	_garageSecretKey   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	_customerKeyBase64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
@@ -54,8 +51,6 @@ var (
 	_logOutput       synchronizedBuffer
 
 	_garageEndpoint string
-
-	_adminBearerToken = "managed-admin-token"
 )
 
 type synchronizedBuffer struct {
@@ -91,7 +86,7 @@ func runIntegrationTests(m *testing.M) int {
 
 	code := m.Run()
 	logs := _logOutput.String()
-	if strings.Contains(logs, _customerKeyBase64) || strings.Contains(logs, _garageSecretKey) || strings.Contains(logs, _proxySecretKey) {
+	if strings.Contains(logs, _customerKeyBase64) || strings.Contains(logs, _garageSecretKey) {
 		fmt.Fprintln(os.Stderr, "proxy logs exposed an integration secret")
 		return 1
 	}
@@ -165,8 +160,6 @@ func setupIntegration() (func(), error) {
 	}
 
 	cfg := &config.Config{
-		ProxyAccessKeyID:        _proxyAccessKey,
-		ProxySecretAccessKey:    _proxySecretKey,
 		UpstreamEndpoint:        garageURL,
 		UpstreamRegion:          _garageRegion,
 		UpstreamAccessKeyID:     _garageAccessKey,
@@ -174,7 +167,6 @@ func setupIntegration() (func(), error) {
 		Key:                     _customerKey,
 		KeyBase64:               _customerKeyBase64,
 		KeyMD5:                  base64.StdEncoding.EncodeToString(customerMD5[:]),
-		ExistingSSECMode:        config.ModePassthrough,
 		EnableMetrics:           true,
 	}
 	px := proxy.New(cfg, slog.New(slog.NewTextHandler(&_logOutput, nil)), nil)
@@ -197,7 +189,7 @@ func setupIntegration() (func(), error) {
 	adminMux.Handle("/metrics", px.Metrics)
 	adminHTTP = httptest.NewServer(adminMux)
 	_adminServer = adminHTTP
-	_proxyClient = newS3Client(proxyHTTP.URL, _proxyAccessKey, _proxySecretKey, _garageRegion)
+	_proxyClient = newS3Client(proxyHTTP.URL, _garageAccessKey, _garageSecretKey, _garageRegion)
 	_garageDirect = newS3Client(_garageEndpoint, _garageAccessKey, _garageSecretKey, _garageRegion)
 	return cleanup, nil
 }
@@ -346,168 +338,6 @@ func directGetWithCustomerKey(t *testing.T, bucket, key, keyBase64 string) []byt
 	return body
 }
 
-type managedIntegration struct {
-	proxyURL      string
-	adminURL      string
-	manager       *managedconfig.Manager
-	store         *managedconfig.S3ObjectStore
-	proxyClient   *s3.Client
-	configBucket  string
-	encryptionKey []byte
-}
-
-func setupManagedIntegration(t *testing.T, buckets []managedconfig.Bucket) *managedIntegration {
-	t.Helper()
-	configBucket := createBucket(t)
-	store := managedconfig.NewS3ObjectStore(_garageDirect, configBucket, "managed-config.json")
-	encryptionKey := bytes.Repeat([]byte{0x5a}, 32)
-	manager, err := managedconfig.NewManager(store, encryptionKey, managedconfig.DefaultRefreshInterval)
-	require.NoError(t, err)
-	_, err = manager.Save(context.Background(), managedconfig.Document{
-		Version: managedconfig.CurrentVersion,
-		Buckets: buckets,
-	}, "")
-	require.NoError(t, err)
-	require.NoError(t, manager.Load(context.Background()))
-	px := proxy.NewManaged(manager, nil, slog.New(slog.NewTextHandler(&_logOutput, nil)), nil)
-	proxyServer := httptest.NewServer(px)
-	t.Cleanup(proxyServer.Close)
-	admin, err := managedconfig.NewAdmin(manager, _adminBearerToken)
-	require.NoError(t, err)
-	adminServer := httptest.NewServer(admin)
-	t.Cleanup(adminServer.Close)
-	return &managedIntegration{
-		proxyURL:      proxyServer.URL,
-		adminURL:      adminServer.URL,
-		manager:       manager,
-		store:         store,
-		proxyClient:   newS3Client(proxyServer.URL, _garageAccessKey, _garageSecretKey, _garageRegion),
-		configBucket:  configBucket,
-		encryptionKey: append([]byte(nil), encryptionKey...),
-	}
-}
-
-func managedBucketConfig(clientBucket, upstreamBucket, endpoint, keyBase64 string) managedconfig.Bucket {
-	return managedconfig.Bucket{
-		Name: clientBucket, UpstreamEndpoint: endpoint, UpstreamBucket: upstreamBucket,
-		Region: _garageRegion, AccessKeyID: _garageAccessKey,
-		SecretAccessKey: _garageSecretKey, SSECustomerKeyBase64: keyBase64,
-	}
-}
-
-func TestManagedProxyGarageAcceptance(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	oldUpstream := createBucket(t)
-	newUpstream := createBucket(t)
-	oldKey := _customerKeyBase64
-	newKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x54}, 32))
-	oldClientBucket := "managed-old-" + bucketFor(t)
-	newClientBucket := "managed-new-" + bucketFor(t)
-	fixture := setupManagedIntegration(t, []managedconfig.Bucket{
-		managedBucketConfig(oldClientBucket, oldUpstream, _garageEndpoint, oldKey),
-		managedBucketConfig(newClientBucket, newUpstream, _garageEndpoint, newKey),
-	})
-	body := []byte("same Garage behavior with proxy-injected SSE-C")
-
-	_, err := _garageDirect.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(oldUpstream), Key: aws.String("direct.txt"), Body: bytes.NewReader(body),
-		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(oldKey),
-		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(mustMD5(_customerKey))),
-	})
-	require.NoError(t, err)
-	_, err = fixture.proxyClient.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(oldClientBucket), Key: aws.String("proxied.txt"), Body: bytes.NewReader(body),
-	})
-	require.NoError(t, err)
-
-	proxyRead, err := fixture.proxyClient.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(oldClientBucket), Key: aws.String("direct.txt"),
-	})
-	require.NoError(t, err)
-	proxyBody, err := io.ReadAll(proxyRead.Body)
-	proxyRead.Body.Close()
-	require.NoError(t, err)
-	require.Equal(t, body, proxyBody)
-	require.Equal(t, body, directGetWithCustomerKey(t, oldUpstream, "proxied.txt", oldKey))
-	require.Error(t, directGetWithoutKey(t, oldUpstream, "direct.txt"))
-	require.Error(t, directGetWithoutKey(t, oldUpstream, "proxied.txt"))
-
-	_, err = fixture.proxyClient.CopyObject(ctx, &s3.CopyObjectInput{
-		Bucket: aws.String(newClientBucket), Key: aws.String("rotated.txt"),
-		CopySource: aws.String(oldClientBucket + "/proxied.txt"),
-	})
-	require.NoError(t, err)
-	require.Equal(t, body, directGetWithCustomerKey(t, newUpstream, "rotated.txt", newKey))
-	require.Error(t, directGetWithoutKey(t, newUpstream, "rotated.txt"))
-
-	largeBody := bytes.Repeat([]byte{'M'}, 5*1024*1024)
-	_, err = fixture.proxyClient.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(oldClientBucket), Key: aws.String("large-source.bin"), Body: bytes.NewReader(largeBody),
-	})
-	require.NoError(t, err)
-	created, err := fixture.proxyClient.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
-		Bucket: aws.String(newClientBucket), Key: aws.String("large-rotated.bin"),
-	})
-	require.NoError(t, err)
-	copied, err := fixture.proxyClient.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
-		Bucket: aws.String(newClientBucket), Key: aws.String("large-rotated.bin"),
-		UploadId: created.UploadId, PartNumber: aws.Int32(1),
-		CopySource: aws.String(oldClientBucket + "/large-source.bin"),
-	})
-	require.NoError(t, err)
-	_, err = fixture.proxyClient.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket: aws.String(newClientBucket), Key: aws.String("large-rotated.bin"), UploadId: created.UploadId,
-		MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{{
-			PartNumber: aws.Int32(1), ETag: copied.CopyPartResult.ETag,
-		}}},
-	})
-	require.NoError(t, err)
-	require.Equal(t, largeBody, directGetWithCustomerKey(t, newUpstream, "large-rotated.bin", newKey))
-
-	unauthorized, err := http.Get(fixture.adminURL + "/admin/v1/buckets")
-	require.NoError(t, err)
-	unauthorized.Body.Close()
-	require.Equal(t, http.StatusUnauthorized, unauthorized.StatusCode)
-	adminRequest, err := http.NewRequest(http.MethodGet, fixture.adminURL+"/admin/v1/buckets", nil)
-	require.NoError(t, err)
-	adminRequest.Header.Set("Authorization", "Bearer "+_adminBearerToken)
-	adminResponse, err := http.DefaultClient.Do(adminRequest)
-	require.NoError(t, err)
-	adminBody, err := io.ReadAll(adminResponse.Body)
-	adminResponse.Body.Close()
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, adminResponse.StatusCode)
-	require.NotContains(t, string(adminBody), _garageSecretKey)
-	require.NotContains(t, string(adminBody), oldKey)
-	require.NotContains(t, string(adminBody), newKey)
-
-	stored, _, err := fixture.store.Get(ctx)
-	require.NoError(t, err)
-	require.NotContains(t, string(stored), _garageSecretKey)
-	require.NotContains(t, string(stored), oldKey)
-	require.NotContains(t, string(stored), newKey)
-
-	current, currentETag := fixture.manager.Current()
-	current.Buckets[0].Region = "refresh-region"
-	_, err = fixture.manager.Save(ctx, current, currentETag)
-	require.NoError(t, err)
-	replica, err := managedconfig.NewManager(fixture.store, fixture.encryptionKey, managedconfig.DefaultRefreshInterval)
-	require.NoError(t, err)
-	require.NoError(t, replica.Load(ctx))
-	initialReplica, _ := replica.Current()
-	require.Equal(t, "refresh-region", initialReplica.Buckets[0].Region)
-	updated, updatedETag := fixture.manager.Current()
-	updated.Buckets[0].Region = "replica-refresh"
-	_, err = fixture.manager.Save(ctx, updated, updatedETag)
-	require.NoError(t, err)
-	changed, err := replica.Refresh(ctx)
-	require.NoError(t, err)
-	require.True(t, changed)
-	refreshed, _ := replica.Current()
-	require.Equal(t, "replica-refresh", refreshed.Buckets[0].Region)
-}
-
 func TestPutHeadGetListAndEncryption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -575,7 +405,7 @@ func TestBadAuthAndPresignedURL(t *testing.T) {
 	body := []byte("presign payload")
 	putBytes(t, bucket, "presigned.txt", body)
 
-	badClient := newS3Client(_proxyServer.URL, _proxyAccessKey, "wrong-secret", _garageRegion)
+	badClient := newS3Client(_proxyServer.URL, _garageAccessKey, "wrong-secret", _garageRegion)
 	_, err := badClient.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("presigned.txt")})
 	require.Error(t, err)
 	var apiErr smithy.APIError
@@ -668,7 +498,7 @@ func TestUploadPartCopy(t *testing.T) {
 	require.Equal(t, partCopyBody, directGetWithKey(t, bucket, "part-copy.bin"))
 }
 
-func TestPassthroughSSEC(t *testing.T) {
+func TestClientSSECRejected(t *testing.T) {
 	t.Parallel()
 	bucket := createBucket(t)
 	body := []byte("passthrough payload")
@@ -678,23 +508,10 @@ func TestPassthroughSSEC(t *testing.T) {
 		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(base64.StdEncoding.EncodeToString(keyBytes)),
 		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(mustMD5(keyBytes))),
 	})
-	require.NoError(t, err)
-	out, err := _proxyClient.GetObject(context.Background(), &s3.GetObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String("passthrough.txt"),
-		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(base64.StdEncoding.EncodeToString(keyBytes)),
-		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(mustMD5(keyBytes))),
-	})
-	require.NoError(t, err)
-	defer out.Body.Close()
-	got, err := io.ReadAll(out.Body)
-	require.NoError(t, err)
-	require.Equal(t, body, got)
-
-	_, err = _proxyClient.GetObject(context.Background(), &s3.GetObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String("passthrough.txt"),
-	})
 	require.Error(t, err)
-	require.Error(t, directGetWithoutKey(t, bucket, "passthrough.txt"))
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, "InvalidRequest", apiErr.ErrorCode())
 }
 
 func TestBatchDeleteSingleDeleteAndMetrics(t *testing.T) {
@@ -736,16 +553,14 @@ func TestExistingSSECEnforce(t *testing.T) {
 	bucket := createBucket(t)
 	customerMD5 := md5.Sum(_customerKey)
 	cfg := &config.Config{
-		ProxyAccessKeyID: _proxyAccessKey, ProxySecretAccessKey: _proxySecretKey,
 		UpstreamEndpoint: mustURL(t, _garageEndpoint), UpstreamRegion: _garageRegion,
 		UpstreamAccessKeyID: _garageAccessKey, UpstreamSecretAccessKey: _garageSecretKey,
 		Key: _customerKey, KeyBase64: _customerKeyBase64,
-		KeyMD5:           base64.StdEncoding.EncodeToString(customerMD5[:]),
-		ExistingSSECMode: config.ModeEnforce,
+		KeyMD5: base64.StdEncoding.EncodeToString(customerMD5[:]),
 	}
 	enforceServer := httptest.NewServer(proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 	defer enforceServer.Close()
-	enforceClient := newS3Client(enforceServer.URL, _proxyAccessKey, _proxySecretKey, _garageRegion)
+	enforceClient := newS3Client(enforceServer.URL, _garageAccessKey, _garageSecretKey, _garageRegion)
 	_, err := enforceClient.PutObject(context.Background(), &s3.PutObjectInput{
 		Bucket: aws.String(bucket), Key: aws.String("enforce.txt"), Body: bytes.NewReader([]byte("blocked")),
 		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(_customerKeyBase64),

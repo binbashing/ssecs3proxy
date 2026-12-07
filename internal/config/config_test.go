@@ -36,7 +36,6 @@ func TestLoadErrors(t *testing.T) {
 		"bad base64":   func(m map[string]string) { m["SSECS3PROXY_SSEC_KEY_BASE64"] = "!!!" },
 		"no key":       func(m map[string]string) { delete(m, "SSECS3PROXY_SSEC_KEY_BASE64") },
 		"bad endpoint": func(m map[string]string) { m["SSECS3PROXY_UPSTREAM_ENDPOINT"] = "garage" },
-		"bad mode":     func(m map[string]string) { m["SSECS3PROXY_EXISTING_SSEC_MODE"] = "x" },
 		"no creds":     func(m map[string]string) { delete(m, "SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID") },
 	}
 	for name, mut := range tests {

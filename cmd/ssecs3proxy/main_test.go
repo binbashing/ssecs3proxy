@@ -24,7 +24,6 @@ func TestRunInvalidConfiguration(t *testing.T) {
 	t.Setenv("SSECS3PROXY_ADMIN_ADDR", "127.0.0.1:-1")
 	t.Setenv("SSECS3PROXY_LOG_LEVEL", "info")
 	t.Setenv("SSECS3PROXY_LOG_FORMAT", "json")
-	t.Setenv("SSECS3PROXY_EXISTING_SSEC_MODE", "PASSTHROUGH")
 	if got := run(); got != 1 {
 		t.Fatalf("run() = %d, want 1", got)
 	}
@@ -43,7 +42,6 @@ func TestRunSelfSignedListenerFailure(t *testing.T) {
 		"SSECS3PROXY_ADMIN_ADDR":                 "127.0.0.1:-1",
 		"SSECS3PROXY_LOG_LEVEL":                  "info",
 		"SSECS3PROXY_LOG_FORMAT":                 "json",
-		"SSECS3PROXY_EXISTING_SSEC_MODE":         "PASSTHROUGH",
 	}
 	for name, value := range settings {
 		t.Setenv(name, value)
