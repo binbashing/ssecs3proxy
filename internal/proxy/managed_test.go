@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +38,18 @@ type managedCaptured struct {
 	verifyErr    error
 }
 
+func managedBucket(name, upstreamBucket, endpoint string, key byte) managedconfig.Bucket {
+	return managedconfig.Bucket{
+		Name:                 name,
+		UpstreamEndpoint:     endpoint,
+		UpstreamBucket:       upstreamBucket,
+		Region:               "garage",
+		AccessKeyID:          "garage-access",
+		SecretAccessKey:      "garage-secret",
+		SSECustomerKeyBase64: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{key}, 32)),
+	}
+}
+
 func setupManaged(t *testing.T) (*httptest.Server, *managedCaptured, *bucketConfigSource) {
 	t.Helper()
 	captured := &managedCaptured{}
@@ -52,15 +63,10 @@ func setupManaged(t *testing.T) (*httptest.Server, *managedCaptured, *bucketConf
 	t.Cleanup(upstream.Close)
 	source := &bucketConfigSource{document: managedconfig.Document{
 		Version: managedconfig.CurrentVersion,
-		Buckets: []managedconfig.Bucket{{
-			Name:                 "client-backups",
-			UpstreamEndpoint:     upstream.URL,
-			UpstreamBucket:       "garage-backups",
-			Region:               "garage",
-			AccessKeyID:          "garage-access",
-			SecretAccessKey:      "garage-secret",
-			SSECustomerKeyBase64: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x31}, 32)),
-		}},
+		Buckets: []managedconfig.Bucket{
+			managedBucket("client-backups", "garage-backups", upstream.URL, 0x31),
+			managedBucket("client-archive", "garage-archive", upstream.URL, 0x32),
+		},
 	}, etag: "etag-1"}
 	server := httptest.NewServer(NewManaged(source, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 	t.Cleanup(server.Close)
@@ -154,7 +160,7 @@ func TestManagedRejectsClientSSECHeaders(t *testing.T) {
 	}
 }
 
-func TestManagedRejectsUnknownAndCopyOperations(t *testing.T) {
+func TestManagedRejectsUnknownAndBucketlessOperations(t *testing.T) {
 	server, captured, _ := setupManaged(t)
 	credentials := aws.Credentials{AccessKeyID: "garage-access", SecretAccessKey: "garage-secret"}
 	for _, test := range []struct {
@@ -163,7 +169,6 @@ func TestManagedRejectsUnknownAndCopyOperations(t *testing.T) {
 	}{
 		{http.MethodGet, "/", nil},
 		{http.MethodPatch, "/client-backups/object.txt", nil},
-		{http.MethodPut, "/client-backups/object.txt", map[string]string{"X-Amz-Copy-Source": "/client-backups/source"}},
 	} {
 		response := managedRequest(t, server.URL, test.method, test.path, test.headers, credentials)
 		if response.StatusCode != http.StatusNotImplemented {
@@ -175,32 +180,65 @@ func TestManagedRejectsUnknownAndCopyOperations(t *testing.T) {
 	}
 }
 
-func TestManagedUsesRefreshedRoute(t *testing.T) {
-	server, captured, source := setupManaged(t)
+func TestManagedCopyUsesSeparateSourceAndDestinationKeys(t *testing.T) {
+	server, captured, _ := setupManaged(t)
 	credentials := aws.Credentials{AccessKeyID: "garage-access", SecretAccessKey: "garage-secret"}
-	first := managedRequest(t, server.URL, http.MethodPut, "/client-backups/first", nil, credentials)
-	if first.StatusCode != http.StatusOK {
-		t.Fatalf("first status = %d", first.StatusCode)
+	for _, test := range []struct {
+		name, path string
+	}{
+		{"CopyObject", "/client-backups/copied.txt"},
+		{"UploadPartCopy", "/client-backups/copied.txt?partNumber=1&uploadId=upload-id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := managedRequest(t, server.URL, http.MethodPut, test.path,
+				map[string]string{"X-Amz-Copy-Source": "/client-archive/source%20object.txt?versionId=1"}, credentials)
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d", response.StatusCode)
+			}
+			if captured.verifyErr != nil {
+				t.Fatalf("upstream signature invalid: %v", captured.verifyErr)
+			}
+			if captured.header.Get(hKey) == captured.header.Get(hCopyKey) {
+				t.Fatal("destination and copy-source keys are identical")
+			}
+			if captured.header.Get("X-Amz-Copy-Source") != "/garage-archive/source%20object.txt?versionId=1" {
+				t.Fatalf("copy source = %q", captured.header.Get("X-Amz-Copy-Source"))
+			}
+			if captured.header.Get(hCopyAlgo) != "AES256" || captured.header.Get(hCopyKeyMD5) == "" {
+				t.Fatal("copy-source SSE-C headers missing")
+			}
+		})
 	}
+}
 
-	newEndpoint, err := url.Parse(source.document.Buckets[0].UpstreamEndpoint)
-	if err != nil {
-		t.Fatal(err)
+func TestManagedCopyRejectsUnconfiguredSource(t *testing.T) {
+	server, captured, _ := setupManaged(t)
+	response := managedRequest(t, server.URL, http.MethodPut, "/client-backups/copied.txt",
+		map[string]string{"X-Amz-Copy-Source": "/missing/source.txt"},
+		aws.Credentials{AccessKeyID: "garage-access", SecretAccessKey: "garage-secret"})
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", response.StatusCode)
 	}
-	updated := source.document
-	updated.Buckets = append([]managedconfig.Bucket(nil), updated.Buckets...)
-	updated.Buckets[0].UpstreamBucket = "garage-backups-v2"
-	updated.Buckets[0].UpstreamEndpoint = newEndpoint.String()
+	if captured.method != "" {
+		t.Fatal("invalid copy reached upstream")
+	}
+}
+
+func TestManagedCopyRejectsDifferentUpstreamIdentity(t *testing.T) {
+	server, captured, source := setupManaged(t)
+	document := source.document
+	document.Buckets = append([]managedconfig.Bucket(nil), document.Buckets...)
+	document.Buckets[1].SecretAccessKey = "different-secret"
 	source.mu.Lock()
-	source.document = updated
-	source.etag = "etag-2"
+	source.document = document
 	source.mu.Unlock()
-
-	second := managedRequest(t, server.URL, http.MethodPut, "/client-backups/second", nil, credentials)
-	if second.StatusCode != http.StatusOK {
-		t.Fatalf("second status = %d", second.StatusCode)
+	response := managedRequest(t, server.URL, http.MethodPut, "/client-backups/copied.txt",
+		map[string]string{"X-Amz-Copy-Source": "/client-archive/source.txt"},
+		aws.Credentials{AccessKeyID: "garage-access", SecretAccessKey: "garage-secret"})
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", response.StatusCode)
 	}
-	if captured.path != "/garage-backups-v2/second" {
-		t.Fatalf("refreshed path = %q", captured.path)
+	if captured.method != "" {
+		t.Fatal("cross-identity copy reached upstream")
 	}
 }

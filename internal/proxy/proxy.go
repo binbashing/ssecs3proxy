@@ -40,10 +40,12 @@ type ctxKey struct{}
 type reqInfo struct {
 	op           s3op.Operation
 	route        route
+	copyRoute    route
 	presign      bool
 	injected     bool
 	destInjected bool
 	copyInjected bool
+	copySource   string
 	payloadHash  string
 }
 
@@ -188,10 +190,6 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "operation is not supported")
 			return
 		}
-		if info.op.Name == s3op.CopyObject || info.op.Name == s3op.UploadPartCopy {
-			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "copy operations require phase-five routing")
-			return
-		}
 		if bucket == "" {
 			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "bucket-scoped configuration is required")
 			return
@@ -202,6 +200,20 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 			return
 		}
 		info.route = selected
+		if info.op.InjectCopySource {
+			copyRoute, copySource, copyErr := p.copyRoute(r.Header.Get("X-Amz-Copy-Source"))
+			if copyErr != nil {
+				writeError(w, r, http.StatusBadRequest, "InvalidRequest", copyErr.Error())
+				return
+			}
+			if !sameUpstreamIdentity(info.route, copyRoute) {
+				writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+					"copy source and destination must use the same upstream endpoint and credentials")
+				return
+			}
+			info.copyRoute = copyRoute
+			info.copySource = copySource
+		}
 	}
 
 	verifier := p.verifier
@@ -282,6 +294,40 @@ func (p *Proxy) route(bucket string) (route, bool) {
 	return route{}, false
 }
 
+func (p *Proxy) copyRoute(header string) (route, string, error) {
+	if header == "" {
+		return route{}, "", errors.New("copy source is required")
+	}
+	pathAndQuery := strings.TrimPrefix(header, "/")
+	path, query, _ := strings.Cut(pathAndQuery, "?")
+	sourceBucket, sourceKey, found := strings.Cut(path, "/")
+	if !found || sourceBucket == "" || sourceKey == "" {
+		return route{}, "", errors.New("copy source must contain a managed bucket and key")
+	}
+	decodedBucket, err := url.PathUnescape(sourceBucket)
+	if err != nil {
+		return route{}, "", errors.New("copy source bucket is not valid URL encoding")
+	}
+	selected, ok := p.route(decodedBucket)
+	if !ok {
+		return route{}, "", errors.New("copy source bucket is not configured")
+	}
+	rewritten := "/" + selected.upstreamBucket + "/" + sourceKey
+	if query != "" {
+		rewritten += "?" + query
+	}
+	return selected, rewritten, nil
+}
+
+func sameUpstreamIdentity(destination, source route) bool {
+	if destination.region != source.region || destination.accessKeyID != source.accessKeyID || destination.secretKey != source.secretKey {
+		return false
+	}
+	return destination.endpoint.Scheme == source.endpoint.Scheme &&
+		destination.endpoint.Host == source.endpoint.Host &&
+		strings.TrimSuffix(destination.endpoint.Path, "/") == strings.TrimSuffix(source.endpoint.Path, "/")
+}
+
 func hasSSECHeaders(header http.Header) bool {
 	for _, name := range []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5} {
 		if header.Get(name) != "" {
@@ -323,8 +369,14 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	}
 	if info.copyInjected {
 		out.Header.Set(hCopyAlgo, "AES256")
-		out.Header.Set(hCopyKey, keyBase64)
-		out.Header.Set(hCopyKeyMD5, keyMD5)
+		if p.managed {
+			out.Header.Set(hCopyKey, info.copyRoute.keyBase64)
+			out.Header.Set(hCopyKeyMD5, info.copyRoute.keyMD5)
+			out.Header.Set("X-Amz-Copy-Source", info.copySource)
+		} else {
+			out.Header.Set(hCopyKey, keyBase64)
+			out.Header.Set(hCopyKeyMD5, keyMD5)
+		}
 	}
 
 	path := info.op.Path()
