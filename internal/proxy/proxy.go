@@ -3,7 +3,9 @@ package proxy
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // MD5 is mandated by the S3 SSE-C protocol.
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -19,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/binbashing/ssecs3proxy/internal/config"
+	"github.com/binbashing/ssecs3proxy/internal/managedconfig"
 	"github.com/binbashing/ssecs3proxy/internal/s3op"
 	"github.com/binbashing/ssecs3proxy/internal/sigv4"
 )
@@ -36,6 +39,7 @@ type ctxKey struct{}
 
 type reqInfo struct {
 	op           s3op.Operation
+	route        route
 	presign      bool
 	injected     bool
 	destInjected bool
@@ -43,9 +47,27 @@ type reqInfo struct {
 	payloadHash  string
 }
 
+type route struct {
+	endpoint       *url.URL
+	upstreamBucket string
+	region         string
+	accessKeyID    string
+	secretKey      string
+	keyBase64      string
+	keyMD5         string
+}
+
+// BucketConfigSource provides a current managed-bucket snapshot.
+type BucketConfigSource interface {
+	Current() (managedconfig.Document, string)
+}
+
 // Proxy is the S3 handler.
 type Proxy struct {
 	cfg      *config.Config
+	buckets  BucketConfigSource
+	managed  bool
+	domains  []string
 	log      *slog.Logger
 	verifier *sigv4.Verifier
 	signer   *v4.Signer
@@ -71,6 +93,35 @@ func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Pro
 		creds:   aws.Credentials{AccessKeyID: cfg.UpstreamAccessKeyID, SecretAccessKey: cfg.UpstreamSecretAccessKey},
 		Metrics: NewMetrics(),
 	}
+	p.initReverseProxy(transport)
+	return p
+}
+
+// NewManaged builds a proxy that selects credentials and SSE-C keys per client-facing bucket.
+func NewManaged(source BucketConfigSource, virtualHostDomains []string, log *slog.Logger, transport http.RoundTripper) *Proxy {
+	if transport == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DisableCompression = true
+		transport = t
+	}
+	p := &Proxy{
+		buckets: source,
+		managed: true,
+		domains: append([]string(nil), virtualHostDomains...),
+		log:     log,
+		signer:  v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true }),
+		Metrics: NewMetrics(),
+	}
+	p.initReverseProxy(transport)
+	return p
+}
+
+func (p *Proxy) initReverseProxy(transport http.RoundTripper) {
+	if transport == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DisableCompression = true
+		transport = t
+	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite:       p.rewrite,
 		Transport:     transport,
@@ -80,7 +131,6 @@ func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Pro
 			writeError(w, r, http.StatusBadGateway, "BadGateway", "upstream request failed")
 		},
 	}
-	return p
 }
 
 type statusWriter struct {
@@ -122,10 +172,43 @@ func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	// Classify before authentication so rejected requests retain operation context in logs.
-	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
+	domains := p.domains
+	if !p.managed {
+		domains = p.cfg.VirtualHostDomains
+	}
+	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, domains)
 	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
+	if p.managed {
+		if hasSSECHeaders(r.Header) {
+			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+				"client-supplied SSE-C headers are not allowed")
+			return
+		}
+		if info.op.Name == s3op.Unknown {
+			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "operation is not supported")
+			return
+		}
+		if info.op.Name == s3op.CopyObject || info.op.Name == s3op.UploadPartCopy {
+			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "copy operations require phase-five routing")
+			return
+		}
+		if bucket == "" {
+			writeError(w, r, http.StatusNotImplemented, "NotImplemented", "bucket-scoped configuration is required")
+			return
+		}
+		selected, ok := p.route(bucket)
+		if !ok {
+			writeError(w, r, http.StatusNotFound, "NoSuchBucket", "managed bucket is not configured")
+			return
+		}
+		info.route = selected
+	}
 
-	res, err := p.verifier.Verify(r)
+	verifier := p.verifier
+	if p.managed {
+		verifier = &sigv4.Verifier{AccessKeyID: info.route.accessKeyID, SecretAccessKey: info.route.secretKey}
+	}
+	res, err := verifier.Verify(r)
 	if err != nil {
 		var se *sigv4.Error
 		if !errors.As(err, &se) {
@@ -143,7 +226,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 
 	if info.op.InjectSSEC {
 		destinationPresent := r.Header.Get(hAlgo) != "" || r.Header.Get(hKey) != "" || r.Header.Get(hKeyMD5) != ""
-		if destinationPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
+		if destinationPresent && (p.managed || p.cfg.ExistingSSECMode == config.ModeEnforce) {
 			writeError(w, r, http.StatusBadRequest, "InvalidRequest",
 				"client-supplied SSE-C headers are not allowed")
 			return
@@ -154,7 +237,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 
 		if info.op.InjectCopySource {
 			copyPresent := r.Header.Get(hCopyAlgo) != "" || r.Header.Get(hCopyKey) != "" || r.Header.Get(hCopyKeyMD5) != ""
-			if copyPresent && p.cfg.ExistingSSECMode == config.ModeEnforce {
+			if copyPresent && (p.managed || p.cfg.ExistingSSECMode == config.ModeEnforce) {
 				writeError(w, r, http.StatusBadRequest, "InvalidRequest",
 					"client-supplied SSE-C headers are not allowed")
 				return
@@ -168,27 +251,87 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, info)))
 }
 
+func (p *Proxy) route(bucket string) (route, bool) {
+	if p.buckets == nil {
+		return route{}, false
+	}
+	document, _ := p.buckets.Current()
+	for _, configured := range document.Buckets {
+		if configured.Name != bucket {
+			continue
+		}
+		endpoint, err := url.Parse(configured.UpstreamEndpoint)
+		if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return route{}, false
+		}
+		key, err := base64.StdEncoding.DecodeString(configured.SSECustomerKeyBase64)
+		if err != nil || len(key) != 32 {
+			return route{}, false
+		}
+		digest := md5.Sum(key) //nolint:gosec // MD5 is required by the S3 SSE-C protocol.
+		return route{
+			endpoint:       endpoint,
+			upstreamBucket: configured.UpstreamBucket,
+			region:         configured.Region,
+			accessKeyID:    configured.AccessKeyID,
+			secretKey:      configured.SecretAccessKey,
+			keyBase64:      configured.SSECustomerKeyBase64,
+			keyMD5:         base64.StdEncoding.EncodeToString(digest[:]),
+		}, true
+	}
+	return route{}, false
+}
+
+func hasSSECHeaders(header http.Header) bool {
+	for _, name := range []string{hAlgo, hKey, hKeyMD5, hCopyAlgo, hCopyKey, hCopyKeyMD5} {
+		if header.Get(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	// The inbound signature is verified before this hook; the upstream request is signed anew.
 	info := pr.In.Context().Value(ctxKey{}).(*reqInfo)
 	out := pr.Out
-	ep := p.cfg.UpstreamEndpoint
+	var (
+		ep                *url.URL
+		region, keyBase64 string
+		keyMD5            string
+		credentials       aws.Credentials
+	)
+	if p.managed {
+		ep = info.route.endpoint
+		region = info.route.region
+		credentials = aws.Credentials{AccessKeyID: info.route.accessKeyID, SecretAccessKey: info.route.secretKey}
+		keyBase64, keyMD5 = info.route.keyBase64, info.route.keyMD5
+	} else {
+		ep = p.cfg.UpstreamEndpoint
+		region = p.cfg.UpstreamRegion
+		credentials = p.creds
+		keyBase64, keyMD5 = p.cfg.KeyBase64, p.cfg.KeyMD5
+	}
 
 	for _, h := range []string{"Authorization", "X-Amz-Date", "X-Amz-Content-Sha256", "X-Amz-Security-Token", "Date"} {
 		out.Header.Del(h)
 	}
 	if info.destInjected {
 		out.Header.Set(hAlgo, "AES256")
-		out.Header.Set(hKey, p.cfg.KeyBase64)
-		out.Header.Set(hKeyMD5, p.cfg.KeyMD5)
+		out.Header.Set(hKey, keyBase64)
+		out.Header.Set(hKeyMD5, keyMD5)
 	}
 	if info.copyInjected {
 		out.Header.Set(hCopyAlgo, "AES256")
-		out.Header.Set(hCopyKey, p.cfg.KeyBase64)
-		out.Header.Set(hCopyKeyMD5, p.cfg.KeyMD5)
+		out.Header.Set(hCopyKey, keyBase64)
+		out.Header.Set(hCopyKeyMD5, keyMD5)
 	}
 
 	path := info.op.Path()
+	if p.managed {
+		path = strings.TrimPrefix(path, "/"+info.op.Bucket)
+		path = "/" + info.route.upstreamBucket + path
+	}
 	q := pr.In.URL.Query()
 	if info.presign {
 		q = sigv4.StripPresign(q)
@@ -240,7 +383,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		}
 	}
 
-	if err := p.signer.SignHTTP(out.Context(), p.creds, out, payloadHash, "s3", p.cfg.UpstreamRegion, time.Now()); err != nil {
+	if err := p.signer.SignHTTP(out.Context(), credentials, out, payloadHash, "s3", region, time.Now()); err != nil {
 		p.log.Error("signing failed", "error", err.Error())
 		ctx, cancel := context.WithCancel(out.Context())
 		cancel()
