@@ -81,11 +81,7 @@ func run() int {
 
 	listeners := make([]net.Listener, 0, len(servers))
 	for i, s := range servers {
-		listenerTLS := (*tls.Config)(nil)
-		if i == 0 {
-			listenerTLS = tlsConfig
-		}
-		ln, listenErr := newListener(s.Addr, listenerTLS)
+		ln, listenErr := newListener(s.Addr, serverTLSConfig(i, tlsConfig))
 		if listenErr != nil {
 			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
 			for _, opened := range listeners {
@@ -130,6 +126,13 @@ func run() int {
 		}
 	}
 	return exitCode
+}
+
+func serverTLSConfig(index int, s3TLS *tls.Config) *tls.Config {
+	if index == 0 {
+		return s3TLS
+	}
+	return nil
 }
 
 func newListener(addr string, tlsConfig *tls.Config) (net.Listener, error) {
