@@ -42,6 +42,7 @@ func setup(t *testing.T) (*httptest.Server, *captured, *config.Config) {
 		mu.Unlock()
 		w.Header().Set("ETag", `"abc"`)
 		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("X-Amz-Meta-Meta1", "mymeta")
 		if strings.HasSuffix(r.URL.Path, "/missing") {
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(404)
@@ -514,5 +515,93 @@ func TestStreamCancellationFinalizesAs499(t *testing.T) {
 	p.Metrics.ServeHTTP(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if !strings.Contains(metrics.Body.String(), `code="499"`) {
 		t.Fatalf("metrics missing 499: %s", metrics.Body.String())
+	}
+}
+
+func TestPutMetadataNamesAreLowercase(t *testing.T) {
+	var outbound *http.Request
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		outbound = request.Clone(request.Context())
+		outbound.Header = request.Header.Clone()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Amz-Meta-Meta1": []string{"mymeta"},
+			},
+			Body: io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})
+
+	p := New(&config.Config{
+		UpstreamEndpoint:        &url.URL{Scheme: "http", Host: "upstream.invalid"},
+		UpstreamRegion:          "us-east-1",
+		UpstreamAccessKeyID:     "UPK",
+		UpstreamSecretAccessKey: "UPS",
+		KeyBase64:               base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		KeyMD5:                  "md5val",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)), transport)
+
+	request := httptest.NewRequest(http.MethodPut, "http://proxy/b/k", strings.NewReader("payload"))
+	request.Header.Set("X-Amz-Meta-Meta1", "mymeta")
+	request.Header.Set("X-Amz-Meta-Key1", "value1")
+	request.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	signer := v4.NewSigner(func(o *v4.SignerOptions) {
+		o.DisableURIPathEscaping = true
+	})
+	if err := signer.SignHTTP(context.Background(), _goodCredentials, request, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	recorded := httptest.NewRecorder()
+	p.ServeHTTP(recorded, request)
+
+	if outbound == nil {
+		t.Fatal("outbound request was not captured")
+	}
+	for _, name := range []string{"x-amz-meta-meta1", "x-amz-meta-key1"} {
+		if _, ok := outbound.Header[name]; !ok {
+			t.Errorf("outbound Header missing exact key %q: %v", name, outbound.Header)
+		}
+	}
+	for _, name := range []string{"X-Amz-Meta-Meta1", "X-Amz-Meta-Key1"} {
+		if _, ok := outbound.Header[name]; ok {
+			t.Errorf("outbound Header contains non-lowercase key %q: %v", name, outbound.Header)
+		}
+	}
+
+	values, ok := recorded.Header()["x-amz-meta-meta1"]
+	if !ok || len(values) != 1 || values[0] != "mymeta" {
+		t.Fatalf("recorded lowercase metadata value = %v, want [mymeta]", values)
+	}
+	if _, ok := recorded.Header()["X-Amz-Meta-Meta1"]; ok {
+		t.Errorf("recorded Header contains title-cased metadata key: %v", recorded.Header())
+	}
+}
+
+func TestNormalizeMetadataHeaderNamesMergesMixedCasings(t *testing.T) {
+	header := http.Header{
+		"X-Amz-Meta-Tag": []string{"title", "shared"},
+		"x-amz-meta-tag": []string{"lower"},
+	}
+
+	normalizeMetadataHeaderNames(header)
+
+	values, ok := header["x-amz-meta-tag"]
+	if !ok {
+		t.Fatalf("lowercase metadata key missing: %v", header)
+	}
+	wanted := map[string]bool{"title": false, "shared": false, "lower": false}
+	for _, value := range values {
+		if _, expected := wanted[value]; expected {
+			wanted[value] = true
+		}
+	}
+	for value, found := range wanted {
+		if !found {
+			t.Errorf("value %q missing from merged metadata values %v", value, values)
+		}
+	}
+	if _, ok := header["X-Amz-Meta-Tag"]; ok {
+		t.Errorf("title-cased metadata key remains: %v", header)
 	}
 }

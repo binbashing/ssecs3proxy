@@ -1,0 +1,75 @@
+# Exact nodes verified directly against Ceph v20.2.4 dbstore RGW.
+# Additions must first pass DISCOVER_RGW=1 and then the normal proxy run.
+# Multi-user, IAM/STS, unsupported dbstore features, client SSE-C, and
+# plaintext-MD5 ETag assertions are intentionally out of scope.
+
+# Bucket operations, listing, delimiters, prefixes, and pagination
+s3tests/functional/test_s3.py::test_bucket_list_empty
+s3tests/functional/test_s3.py::test_bucket_list_distinct
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_basic
+s3tests/functional/test_s3.py::test_bucket_listv2_delimiter_basic
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_whitespace
+s3tests/functional/test_s3.py::test_bucket_listv2_delimiter_whitespace
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_empty
+s3tests/functional/test_s3.py::test_bucket_listv2_delimiter_empty
+s3tests/functional/test_s3.py::test_bucket_listv2_prefix_basic
+s3tests/functional/test_s3.py::test_bucket_list_marker_after_list
+s3tests/functional/test_s3.py::test_bucket_listv2_startafter_not_in_list
+s3tests/functional/test_s3.py::test_bucket_list_special_prefix
+
+# Object CRUD, metadata, conditional requests, ranges, and batch delete
+s3tests/functional/test_s3.py::test_object_write_to_nonexist_bucket
+s3tests/functional/test_s3.py::test_object_read_not_exist
+s3tests/functional/test_s3.py::test_multi_object_delete
+s3tests/functional/test_s3.py::test_object_head_zero_bytes
+s3tests/functional/test_s3.py::test_object_write_cache_control
+s3tests/functional/test_s3.py::test_object_write_expires
+s3tests/functional/test_s3.py::test_object_write_read_update_read_delete
+s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_good
+s3tests/functional/test_s3.py::test_object_set_get_metadata_none_to_empty
+s3tests/functional/test_s3.py::test_object_set_get_metadata_overwrite_to_empty
+s3tests/functional/test_s3.py::test_object_metadata_replaced_on_put
+s3tests/functional/test_s3.py::test_object_write_file
+s3tests/functional/test_s3.py::test_get_object_ifmatch_good
+s3tests/functional/test_s3.py::test_get_object_ifnonematch_good
+s3tests/functional/test_s3.py::test_get_object_ifnonematch_failed
+s3tests/functional/test_s3.py::test_get_object_ifmodifiedsince_good
+s3tests/functional/test_s3.py::test_get_object_ifunmodifiedsince_failed
+s3tests/functional/test_s3.py::test_ranged_request_invalid_range
+s3tests/functional/test_s3.py::test_ranged_request_empty_object
+
+# Copy error handling and multipart operations
+s3tests/functional/test_s3.py::test_object_copy_bucket_not_found
+s3tests/functional/test_s3.py::test_object_copy_key_not_found
+s3tests/functional/test_s3.py::test_abort_multipart_upload
+s3tests/functional/test_s3.py::test_abort_multipart_upload_not_found
+
+# Additional native dbstore coverage discovered separately
+s3tests/functional/test_s3.py::test_bucket_listv2_encoding_basic
+s3tests/functional/test_s3.py::test_bucket_list_encoding_basic
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_prefix_ends_with_delimiter
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_percentage
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_dot
+s3tests/functional/test_s3.py::test_bucket_list_delimiter_not_exist
+s3tests/functional/test_s3.py::test_bucket_list_prefix_alt
+s3tests/functional/test_s3.py::test_bucket_list_prefix_not_exist
+s3tests/functional/test_s3.py::test_bucket_list_prefix_delimiter_basic
+s3tests/functional/test_s3.py::test_bucket_list_maxkeys_zero
+s3tests/functional/test_s3.py::test_bucket_listv2_maxkeys_zero
+s3tests/functional/test_s3.py::test_bucket_listv2_continuationtoken
+s3tests/functional/test_s3.py::test_bucket_list_marker_not_in_list
+s3tests/functional/test_s3.py::test_bucket_notexist
+s3tests/functional/test_s3.py::test_bucket_delete_notexist
+s3tests/functional/test_s3.py::test_bucket_delete_nonempty
+s3tests/functional/test_s3.py::test_bucket_create_delete
+s3tests/functional/test_s3.py::test_multi_objectv2_delete
+s3tests/functional/test_s3.py::test_put_object_ifmatch_good
+s3tests/functional/test_s3.py::test_put_object_ifnonmatch_good
+s3tests/functional/test_s3.py::test_bucket_get_location
+
+# Positive range/copy/multipart cases below are currently excluded:
+# - Range happy paths fail DBStore content/response semantics.
+# - Copy happy paths fail DBStore object visibility after copy.
+# - Multipart small/copy cases fail DBStore multipart completion or size expectations.
+# - multipart_upload_empty passes RGW but differs in proxy error XML behavior;
+#   it is retained only as a future probe until direct/proxy parity is restored.

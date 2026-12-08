@@ -105,6 +105,7 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(c int) {
 	if w.status == 0 {
 		w.status = c
+		normalizeMetadataHeaderNames(w.ResponseWriter.Header())
 	}
 	w.ResponseWriter.WriteHeader(c)
 }
@@ -112,6 +113,7 @@ func (w *statusWriter) WriteHeader(c int) {
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
+		normalizeMetadataHeaderNames(w.ResponseWriter.Header())
 	}
 	return w.ResponseWriter.Write(b)
 }
@@ -265,15 +267,13 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	out.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	out.Header.Del("Accept-Encoding")
 
-	// Garage and aws-sdk-go-v2 disagree on repeated whitespace in
-	// canonicalized x-amz-meta-* values. Normalize the outbound clone (not pr.In)
-	// so the upstream signature and on-wire value match SigV4 canonicalization.
+	// Normalize metadata values before signing. Header-name canonicalization by
+	// net/http or the AWS signer is handled exactly once after signing succeeds.
 	for name, values := range out.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
 			for i := range values {
 				values[i] = strings.Join(strings.Fields(values[i]), " ")
 			}
-			out.Header[name] = values
 		}
 	}
 
@@ -282,6 +282,8 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		ctx, cancel := context.WithCancel(out.Context())
 		cancel()
 		*out = *out.WithContext(ctx)
+	} else {
+		normalizeMetadataHeaderNames(out.Header)
 	}
 }
 
@@ -313,3 +315,24 @@ func (r *Ready) Set(b bool) { r.v.Store(b) }
 
 // Get returns the current readiness state.
 func (r *Ready) Get() bool { return r.v.Load() }
+
+func normalizeMetadataHeaderNames(header http.Header) {
+	var staged map[string][]string
+	for name, values := range header {
+		lower := strings.ToLower(name)
+		if name == lower {
+			continue
+		}
+		if !strings.HasPrefix(lower, "x-amz-meta-") {
+			continue
+		}
+		if staged == nil {
+			staged = make(map[string][]string)
+		}
+		delete(header, name)
+		staged[lower] = append(staged[lower], values...)
+	}
+	for lower, values := range staged {
+		header[lower] = append(header[lower], values...)
+	}
+}
