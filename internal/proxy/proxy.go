@@ -45,7 +45,6 @@ type reqInfo struct {
 	injected     bool
 	destInjected bool
 	copyInjected bool
-	copySource   string
 	payloadHash  string
 }
 

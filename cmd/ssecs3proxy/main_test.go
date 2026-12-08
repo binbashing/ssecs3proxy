@@ -58,18 +58,18 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s3TLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
-	s3Listener, err := newListener("127.0.0.1:0", serverTLSConfig(0, s3TLS))
+	s3Listener, err := newListener("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminListener, err := newListener("127.0.0.1:0", serverTLSConfig(1, s3TLS))
+	adminListener, err := newListener("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s3Server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s3Server := &http.Server{TLSConfig: serverTLSConfig(0, s3TLS), Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go func() { _ = s3Server.Serve(s3Listener) }()
+	go func() { _ = s3Server.ServeTLS(s3Listener, "", "") }()
 	adminServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/readyz" {
 			http.NotFound(w, r)
@@ -88,7 +88,7 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 	roots.AddCert(parsedCertificate)
 	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12,
-	}}}
+	}, ForceAttemptHTTP2: true}}
 	s3Response, err := tlsClient.Get("https://" + s3Listener.Addr().String() + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +96,9 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 	defer s3Response.Body.Close()
 	if s3Response.StatusCode != http.StatusNoContent {
 		t.Fatalf("S3 TLS status = %d", s3Response.StatusCode)
+	}
+	if s3Response.ProtoMajor != 2 {
+		t.Fatalf("S3 TLS protocol = %s, want HTTP/2", s3Response.Proto)
 	}
 
 	response, err := http.Get("http://" + adminListener.Addr().String() + "/readyz")
