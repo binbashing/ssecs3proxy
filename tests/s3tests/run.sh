@@ -3,7 +3,7 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 compose_file="$root/tests/s3tests/compose.yaml"
-project=ssecs3proxy-s3tests
+project="ssecs3proxy-s3tests-$$"
 
 compose() {
   docker compose -p "$project" -f "$compose_file" "$@"
@@ -74,8 +74,11 @@ proxy.put_object(Bucket=bucket, Key=key, Body=b"encrypted")
 try:
     rgw.get_object(Bucket=bucket, Key=key)
     raise SystemExit("direct plaintext read unexpectedly succeeded")
-except ClientError:
-    pass
+except ClientError as exc:
+    code = exc.response.get("Error", {}).get("Code")
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    if code != "InvalidRequest" or status != 400:
+        raise
 customer_key = base64.b64decode("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 response = rgw.get_object(Bucket=bucket, Key=key, SSECustomerAlgorithm="AES256", SSECustomerKey=customer_key)
 if response["Body"].read() != b"encrypted":
