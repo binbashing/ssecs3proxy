@@ -32,11 +32,6 @@ const (
 	hCopyKeyMD5 = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key-Md5"
 )
 
-var _prohibitedSSECHeaders = map[string]bool{
-	strings.ToLower(hAlgo): true, strings.ToLower(hKey): true, strings.ToLower(hKeyMD5): true,
-	strings.ToLower(hCopyAlgo): true, strings.ToLower(hCopyKey): true, strings.ToLower(hCopyKeyMD5): true,
-}
-
 type ctxKey struct{}
 
 type reqInfo struct {
@@ -188,7 +183,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 
 func hasSSECHeaders(header http.Header) bool {
 	for name := range header {
-		if _prohibitedSSECHeaders[strings.ToLower(name)] {
+		if sigv4.IsSSECParam(name) {
 			return true
 		}
 	}

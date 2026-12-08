@@ -71,5 +71,6 @@ s3tests/functional/test_s3.py::test_bucket_get_location
 # - Range happy paths fail DBStore content/response semantics.
 # - Copy happy paths fail DBStore object visibility after copy.
 # - Multipart small/copy cases fail DBStore multipart completion or size expectations.
-# - multipart_upload_empty passes RGW but differs in proxy error XML behavior;
-#   it is retained only as a future probe until direct/proxy parity is restored.
+# - test_multipart_upload_empty passes directly on RGW, but with SSE-C injected
+#   through the proxy RGW DBStore returns HTTP 400 InvalidArgument rather than
+#   the direct/expected MalformedXML response. It remains excluded pending DBStore parity.

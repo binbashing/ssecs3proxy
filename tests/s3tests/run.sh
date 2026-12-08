@@ -46,8 +46,10 @@ compose up -d rgw
 compose up -d --build --no-deps s3tests
 wait_http s3tests http://rgw:8000/ "200 403"
 
-compose up -d --build proxy
-wait_http s3tests http://proxy:9090/readyz "200"
+if [ "${DISCOVER_RGW:-0}" != "1" ]; then
+  compose up -d --build proxy
+  wait_http s3tests http://proxy:9090/readyz "200"
+fi
 
 nodes=$(extract_nodes)
 if [ -z "$nodes" ]; then
@@ -88,10 +90,12 @@ proxy.delete_bucket(Bucket=bucket)
 '
 fi
 
-logs=$(compose logs proxy)
-if printf '%s' "$logs" | grep -Fq 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' || \
-   printf '%s' "$logs" | grep -Fq 'SSECS3PROXY_SSEC_KEY_BASE64' || \
-   printf '%s' "$logs" | grep -Fq '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; then
-  echo "Proxy logs expose a test secret" >&2
-  exit 1
+if [ "${DISCOVER_RGW:-0}" != "1" ]; then
+  logs=$(compose logs proxy)
+  if printf '%s' "$logs" | grep -Fq 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' || \
+     printf '%s' "$logs" | grep -Fq 'SSECS3PROXY_SSEC_KEY_BASE64' || \
+     printf '%s' "$logs" | grep -Fq '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; then
+    echo "Proxy logs expose a test secret" >&2
+    exit 1
+  fi
 fi

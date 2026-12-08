@@ -18,15 +18,18 @@ S3 client (no SSE-C)         ssecs3proxy                          S3 backend
                             └──────────────────────────┘
 ```
 
-Bodies are streamed and never buffered. Use TLS from clients to the proxy and from the proxy to the
-backend because SSE-C key headers cross both connections.
+Bodies are streamed and never buffered. Use TLS on both hops: client-to-proxy TLS protects object
+bodies and SigV4 requests in transit, while proxy-to-backend TLS protects object bodies and the
+raw AES-256 SSE-C key injected by the proxy. The proxy rejects client-supplied SSE-C inputs, so those
+key headers cross only the proxy-to-backend connection.
 
 ## SSE-C policy
 
 The configured key is injected for `PutObject`, `GetObject`, `HeadObject`, `CopyObject`,
-`CreateMultipartUpload`, `UploadPart`, and `UploadPartCopy`. Copies receive the same key for the
-destination and copy source. Client-supplied SSE-C destination or copy-source headers are rejected
-with `InvalidRequest`; there is no passthrough mode.
+`SelectObjectContent` (`POST /<bucket>/<key>?select`), `CreateMultipartUpload`, `UploadPart`, and
+`UploadPartCopy`. Copies receive the same key for the destination and copy source. Client-supplied
+SSE-C destination or copy-source inputs are rejected with `InvalidRequest`, whether supplied as HTTP
+headers or as presigned URL query parameters; there is no passthrough mode.
 
 No SSE-C headers are added for bucket lifecycle/configuration, listing, delete, completion, or
 metadata operations. Normal bucket creation and `ListBuckets` are forwarded subject to the upstream
@@ -69,6 +72,9 @@ against Garage/MinIO. Do not configure client-side SSE-C options.
 For a deployment with `SSECS3PROXY_TLS_SELF_SIGNED=true`:
 
 ```sh
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+
 aws --no-verify-ssl --endpoint-url https://localhost:8080 \
   s3api list-buckets
 
@@ -121,7 +127,9 @@ curl http://localhost:9090/readyz
 ```
 
 The generated certificate is created at process start and is valid for one year, so long-lived
-non-container deployments should recycle the process periodically to renew it. To use trusted
+non-container deployments should recycle the process periodically to renew it. Explicit
+`SSECS3PROXY_TLS_CERT_FILE` / `SSECS3PROXY_TLS_KEY_FILE` values are also loaded once at process start;
+there is no hot reload. Restart the process or roll the pods after certificate renewal. To use trusted
 certificate files instead, set `SSECS3PROXY_TLS_CERT_FILE` and `SSECS3PROXY_TLS_KEY_FILE`.
 
 ## Kubernetes
@@ -179,6 +187,17 @@ metadata, presigned URLs, bad credentials, and direct no-key read failures.
 cd tests/integration
 go test -v -race -tags=integration ./...
 ```
+
+## Ceph s3-tests
+
+The isolated Ceph conformance harness starts Ceph RGW v20.2.4 with the DBStore backend and runs the
+allowlisted archived `s3-tests` subset through both RGW and `ssecs3proxy`:
+
+```sh
+./tests/s3tests/run.sh
+```
+
+See `tests/s3tests/README.md` for prerequisites, discovery, allowlisting, and direct RGW re-baselining.
 
 ## Disaster recovery
 
