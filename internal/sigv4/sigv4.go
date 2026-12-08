@@ -293,14 +293,13 @@ func canonicalURI(escapedPath string) string {
 	if escapedPath == "" {
 		return "/"
 	}
-	const lowerHex = "0123456789abcdef"
 	const upperHex = "0123456789ABCDEF"
 	var result strings.Builder
 	for i := 0; i < len(escapedPath); i++ {
 		c := escapedPath[i]
 		if c == '%' && i+2 < len(escapedPath) {
-			hi, hiOK := strings.IndexByte(lowerHex, strings.ToLower(string(escapedPath[i+1]))[0]), strings.ContainsAny(string(escapedPath[i+1]), lowerHex+"ABCDEF")
-			lo, loOK := strings.IndexByte(lowerHex, strings.ToLower(string(escapedPath[i+2]))[0]), strings.ContainsAny(string(escapedPath[i+2]), lowerHex+"ABCDEF")
+			hi, hiOK := hexDigit(escapedPath[i+1])
+			lo, loOK := hexDigit(escapedPath[i+2])
 			if hiOK && loOK {
 				result.WriteByte('%')
 				result.WriteByte(upperHex[hi])
@@ -320,6 +319,19 @@ func canonicalURI(escapedPath string) string {
 		}
 	}
 	return result.String()
+}
+
+func hexDigit(value byte) (byte, bool) {
+	switch {
+	case value >= '0' && value <= '9':
+		return value - '0', true
+	case value >= 'a' && value <= 'f':
+		return value - 'a' + 10, true
+	case value >= 'A' && value <= 'F':
+		return value - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // EncodePath URI-encodes each segment of a decoded path using S3 rules.
