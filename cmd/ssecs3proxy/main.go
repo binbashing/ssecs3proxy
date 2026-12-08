@@ -75,13 +75,13 @@ func run() int {
 	}
 
 	servers := []*http.Server{
-		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second},
-		{Addr: cfg.AdminAddr, Handler: admin, ReadHeaderTimeout: 10 * time.Second},
+		{Addr: cfg.ListenAddr, Handler: p, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, TLSConfig: serverTLSConfig(0, tlsConfig)},
+		{Addr: cfg.AdminAddr, Handler: admin, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second},
 	}
 
 	listeners := make([]net.Listener, 0, len(servers))
-	for i, s := range servers {
-		ln, listenErr := newListener(s.Addr, serverTLSConfig(i, tlsConfig))
+	for _, s := range servers {
+		ln, listenErr := net.Listen("tcp", s.Addr)
 		if listenErr != nil {
 			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
 			for _, opened := range listeners {
@@ -99,6 +99,10 @@ func run() int {
 		ln := listeners[i]
 		go func(s *http.Server, ln net.Listener) {
 			log.Info("listening", "addr", ln.Addr().String())
+			if s.TLSConfig != nil {
+				errc <- s.ServeTLS(ln, "", "")
+				return
+			}
 			errc <- s.Serve(ln)
 		}(s, ln)
 	}
@@ -133,17 +137,6 @@ func serverTLSConfig(index int, s3TLS *tls.Config) *tls.Config {
 		return s3TLS
 	}
 	return nil
-}
-
-func newListener(addr string, tlsConfig *tls.Config) (net.Listener, error) {
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	if tlsConfig == nil {
-		return listener, nil
-	}
-	return tls.NewListener(listener, tlsConfig), nil
 }
 
 func newSelfSignedCertificate(now time.Time) (tls.Certificate, error) {

@@ -168,6 +168,9 @@ func Classify(method, bucket, key string, q url.Values, hdr http.Header) Operati
 
 	if hasAllowedSubresource(method, q, objectSubresourceMethods) {
 		op.Name = ObjectSubresource
+		if method == http.MethodPost && has("select") {
+			op.InjectSSEC = true
+		}
 		return op
 	}
 	for subresource := range objectSubresourceMethods {

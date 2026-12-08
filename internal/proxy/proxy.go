@@ -45,7 +45,6 @@ type reqInfo struct {
 	injected     bool
 	destInjected bool
 	copyInjected bool
-	copySource   string
 	payloadHash  string
 }
 
@@ -87,6 +86,11 @@ func (p *Proxy) initReverseProxy(transport http.RoundTripper) {
 		Transport:     transport,
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil {
+				p.log.Debug("client disconnected", "error", err.Error())
+				writeError(w, r, 499, "ClientClosedRequest", "client closed the request")
+				return
+			}
 			p.log.Error("upstream error", "error", err.Error())
 			writeError(w, r, http.StatusBadGateway, "BadGateway", "upstream request failed")
 		},
@@ -119,21 +123,36 @@ func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	w := &statusWriter{ResponseWriter: rw}
 	info := &reqInfo{}
+	defer func() {
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		if r.Context().Err() != nil {
+			w.status = 499
+		}
+		dur := time.Since(start)
+		p.Metrics.observe(info.op.Name, w.status, info.injected, dur)
+		level := slog.LevelInfo
+		if r.Context().Err() != nil {
+			level = slog.LevelDebug
+		}
+		p.log.Log(r.Context(), level, "request",
+			"operation", info.op.Name, "bucket", info.op.Bucket, "key", info.op.Key,
+			"status", w.status, "latency_ms", dur.Milliseconds(), "ssec_injected", info.injected)
+	}()
 	p.handle(w, r, info)
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	dur := time.Since(start)
-	p.Metrics.observe(info.op.Name, w.status, info.injected, dur)
-	p.log.Info("request",
-		"operation", info.op.Name, "bucket", info.op.Bucket, "key", info.op.Key,
-		"status", w.status, "latency_ms", dur.Milliseconds(), "ssec_injected", info.injected)
 }
 
 func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	// Classify before authentication so rejected requests retain operation context in logs.
 	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
 	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
+
+	if hasSSECInputs(r.Header, r.URL.Query()) {
+		writeError(w, r, http.StatusBadRequest, "InvalidRequest",
+			"client-supplied SSE-C headers are not allowed")
+		return
+	}
 
 	res, err := p.verifier.Verify(r)
 	if err != nil {
@@ -154,7 +173,7 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 		writeError(w, r, http.StatusNotImplemented, "NotImplemented", "operation is not supported")
 		return
 	}
-	if hasSSECHeaders(r.Header) {
+	if hasSSECInputs(r.Header, r.URL.Query()) {
 		writeError(w, r, http.StatusBadRequest, "InvalidRequest",
 			"client-supplied SSE-C headers are not allowed")
 		return
@@ -174,6 +193,18 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 func hasSSECHeaders(header http.Header) bool {
 	for name := range header {
 		if _prohibitedSSECHeaders[strings.ToLower(name)] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSSECInputs(header http.Header, query url.Values) bool {
+	if hasSSECHeaders(header) {
+		return true
+	}
+	for name := range query {
+		if sigv4.IsSSECParam(name) {
 			return true
 		}
 	}

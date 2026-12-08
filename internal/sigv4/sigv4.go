@@ -72,6 +72,17 @@ func IsPresignParam(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "x-amz-") && _presignParams[strings.ToLower(name)]
 }
 
+// IsSSECParam reports whether a query parameter is an SSE-C signing input.
+func IsSSECParam(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "x-amz-server-side-encryption-customer-algorithm" ||
+		lower == "x-amz-server-side-encryption-customer-key" ||
+		lower == "x-amz-server-side-encryption-customer-key-md5" ||
+		lower == "x-amz-copy-source-server-side-encryption-customer-algorithm" ||
+		lower == "x-amz-copy-source-server-side-encryption-customer-key" ||
+		lower == "x-amz-copy-source-server-side-encryption-customer-key-md5"
+}
+
 var _presignParams = map[string]bool{
 	"x-amz-algorithm": true, "x-amz-credential": true, "x-amz-date": true,
 	"x-amz-expires": true, "x-amz-signedheaders": true, "x-amz-signature": true,
@@ -225,6 +236,9 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 			val = r.Host
 		} else {
 			vals := r.Header.Values(name)
+			if len(vals) == 0 && name == "content-length" && r.ContentLength >= 0 {
+				vals = []string{strconv.FormatInt(r.ContentLength, 10)}
+			}
 			if len(vals) == 0 {
 				return "", fail(CodeAccessDenied, "signed header missing: "+name)
 			}
@@ -264,10 +278,7 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 	}
 
 	// URL.Path is decoded; EscapedPath preserves encoded slashes and other escapes.
-	path := r.URL.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
+	path := canonicalURI(r.URL.EscapedPath())
 	return strings.Join([]string{
 		r.Method,
 		path,
@@ -276,6 +287,39 @@ func canonicalRequest(r *http.Request, signed []string, payloadHash string, pres
 		strings.Join(normalizedSigned, ";"),
 		payloadHash,
 	}, "\n"), nil
+}
+
+func canonicalURI(escapedPath string) string {
+	if escapedPath == "" {
+		return "/"
+	}
+	const lowerHex = "0123456789abcdef"
+	const upperHex = "0123456789ABCDEF"
+	var result strings.Builder
+	for i := 0; i < len(escapedPath); i++ {
+		c := escapedPath[i]
+		if c == '%' && i+2 < len(escapedPath) {
+			hi, hiOK := strings.IndexByte(lowerHex, strings.ToLower(string(escapedPath[i+1]))[0]), strings.ContainsAny(string(escapedPath[i+1]), lowerHex+"ABCDEF")
+			lo, loOK := strings.IndexByte(lowerHex, strings.ToLower(string(escapedPath[i+2]))[0]), strings.ContainsAny(string(escapedPath[i+2]), lowerHex+"ABCDEF")
+			if hiOK && loOK {
+				result.WriteByte('%')
+				result.WriteByte(upperHex[hi])
+				result.WriteByte(upperHex[lo])
+				i += 2
+				continue
+			}
+		}
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
+			c == '-', c == '_', c == '.', c == '~', c == '/':
+			result.WriteByte(c)
+		default:
+			result.WriteByte('%')
+			result.WriteByte(upperHex[c>>4])
+			result.WriteByte(upperHex[c&15])
+		}
+	}
+	return result.String()
 }
 
 // EncodePath URI-encodes each segment of a decoded path using S3 rules.
@@ -317,7 +361,7 @@ func hexSHA(s string) string {
 func StripPresign(q url.Values) url.Values {
 	out := url.Values{}
 	for k, v := range q {
-		if !IsPresignParam(k) {
+		if !IsPresignParam(k) && !IsSSECParam(k) {
 			out[k] = v
 		}
 	}

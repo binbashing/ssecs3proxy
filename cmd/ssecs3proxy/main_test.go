@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -58,18 +59,18 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s3TLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
-	s3Listener, err := newListener("127.0.0.1:0", serverTLSConfig(0, s3TLS))
+	s3Listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminListener, err := newListener("127.0.0.1:0", serverTLSConfig(1, s3TLS))
+	adminListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s3Server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s3Server := &http.Server{TLSConfig: serverTLSConfig(0, s3TLS), Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go func() { _ = s3Server.Serve(s3Listener) }()
+	go func() { _ = s3Server.ServeTLS(s3Listener, "", "") }()
 	adminServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/readyz" {
 			http.NotFound(w, r)
@@ -88,7 +89,7 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 	roots.AddCert(parsedCertificate)
 	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12,
-	}}}
+	}, ForceAttemptHTTP2: true}}
 	s3Response, err := tlsClient.Get("https://" + s3Listener.Addr().String() + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +97,9 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 	defer s3Response.Body.Close()
 	if s3Response.StatusCode != http.StatusNoContent {
 		t.Fatalf("S3 TLS status = %d", s3Response.StatusCode)
+	}
+	if s3Response.ProtoMajor != 2 {
+		t.Fatalf("S3 TLS protocol = %s, want HTTP/2", s3Response.Proto)
 	}
 
 	response, err := http.Get("http://" + adminListener.Addr().String() + "/readyz")
@@ -114,24 +118,21 @@ func TestListenerTLSIsPerServer(t *testing.T) {
 	}
 }
 
-func TestNewListenerTLS(t *testing.T) {
+func TestServeTLSWithPreloadedCertificate(t *testing.T) {
 	certificateServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	certificate := certificateServer.TLS.Certificates[0]
 	certificateServer.Close()
 
-	listener, err := newListener("127.0.0.1:0", &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{certificate},
-	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := &http.Server{TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go func() { _ = server.Serve(listener) }()
+	go func() { _ = server.ServeTLS(listener, "", "") }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

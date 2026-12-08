@@ -206,6 +206,18 @@ func TestClientSSECRejected(t *testing.T) {
 	}
 }
 
+func TestPresignedSSECQueryRejected(t *testing.T) {
+	px, got, _ := setup(t)
+	resp, err := http.Get(px.URL + "/b/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Server-Side-Encryption-Customer-Key=secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
+		t.Fatalf("expected presigned SSE-C query rejection, got %d", resp.StatusCode)
+	}
+}
+
 func TestSSECHeaderPresence(t *testing.T) {
 	tests := []http.Header{
 		{hAlgo: []string{""}},
@@ -228,6 +240,18 @@ func TestEmptyClientSSECHeaderRejected(t *testing.T) {
 	resp := do(t, px.URL, "DELETE", "/b/k", "", map[string]string{hCopyAlgo: ""}, _goodCredentials)
 	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
 		t.Fatalf("expected empty SSE-C header rejection, got %d", resp.StatusCode)
+	}
+}
+
+func TestClientCancellationRecordedAs499(t *testing.T) {
+	p := New(&config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := httptest.NewRequest(http.MethodGet, "http://proxy/b/k", nil).WithContext(ctx)
+	response := httptest.NewRecorder()
+	p.rp.ErrorHandler(response, request, context.Canceled)
+	if response.Code != 499 {
+		t.Fatalf("status = %d, want 499", response.Code)
 	}
 }
 
@@ -362,7 +386,7 @@ func TestOutboundQueryUsesPercentEncoding(t *testing.T) {
 	}
 }
 
-func TestCopySSECEnforceMode(t *testing.T) {
+func TestCopyClientSSECRejected(t *testing.T) {
 	tests := []struct {
 		name string
 		hdr  map[string]string
@@ -392,5 +416,77 @@ func TestSpecialCharacterObjectPath(t *testing.T) {
 	}
 	if got.path != "/b/dir with space/a+b (1).txt" {
 		t.Fatalf("unexpected upstream path: %q", got.path)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type blockingResponseBody struct {
+	ctx     context.Context
+	started chan struct{}
+	sent    bool
+}
+
+func (b *blockingResponseBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		p[0] = 'x'
+		close(b.started)
+		return 1, nil
+	}
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (*blockingResponseBody) Close() error { return nil }
+
+func TestStreamCancellationFinalizesAs499(t *testing.T) {
+	started := make(chan struct{})
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       &blockingResponseBody{ctx: request.Context(), started: started},
+		}, nil
+	})
+	p := New(&config.Config{
+		UpstreamEndpoint: &url.URL{Scheme: "http", Host: "upstream.invalid"}, UpstreamRegion: "us-east-1",
+		UpstreamAccessKeyID: "UPK", UpstreamSecretAccessKey: "UPS",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)), transport)
+	ctx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodGet, "http://proxy/b/k", nil).WithContext(ctx)
+	request.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	signer := v4.NewSigner()
+	if err := signer.SignHTTP(context.Background(), _goodCredentials, request, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+				t.Errorf("unexpected panic: %v", recovered)
+			}
+		}()
+		p.ServeHTTP(response, request)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("response streaming did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("ServeHTTP did not finish after cancellation")
+	}
+	metrics := httptest.NewRecorder()
+	p.Metrics.ServeHTTP(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metrics.Body.String(), `code="499"`) {
+		t.Fatalf("metrics missing 499: %s", metrics.Body.String())
 	}
 }

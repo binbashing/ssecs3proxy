@@ -102,9 +102,12 @@ func TestSigV4Helpers(t *testing.T) {
 	if EncodePath("/bucket/a b/c+d") != "/bucket/a%20b/c%2Bd" {
 		t.Fatal("unexpected encoded path")
 	}
-	q := url.Values{"X-Amz-Signature": {"sig"}, "uploadId": {"u"}}
+	q := url.Values{
+		"X-Amz-Signature": {"sig"}, "uploadId": {"u"},
+		"X-Amz-Server-Side-Encryption-Customer-Key": {"secret"},
+	}
 	stripped := StripPresign(q)
-	if stripped.Get("X-Amz-Signature") != "" || stripped.Get("uploadId") != "u" {
+	if stripped.Get("X-Amz-Signature") != "" || stripped.Get("X-Amz-Server-Side-Encryption-Customer-Key") != "" || stripped.Get("uploadId") != "u" {
 		t.Fatal("presign query was not stripped correctly")
 	}
 	if (&Error{Code: CodeAccessDenied, Message: "denied"}).Error() != "AccessDenied: denied" {
@@ -139,5 +142,37 @@ func TestDuplicateSignedHeadersRejected(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "http://s3.local/bucket/key", nil)
 	if _, err := canonicalRequest(r, []string{"host", "host"}, unsignedPay, false); err == nil {
 		t.Fatal("duplicate signed headers should be rejected")
+	}
+}
+
+func TestCanonicalURI(t *testing.T) {
+	tests := map[string]string{
+		"/bucket/backup_2026-12-03T12:00:00Z.cfg": "/bucket/backup_2026-12-03T12%3A00%3A00Z.cfg",
+		"/bucket/a(1)+b.txt":                      "/bucket/a%281%29%2Bb.txt",
+		"/bucket/a%3ab/c%2fd":                     "/bucket/a%3Ab/c%2Fd",
+	}
+	for input, want := range tests {
+		if got := canonicalURI(input); got != want {
+			t.Fatalf("canonicalURI(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestCanonicalRequestContentLengthFallback(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "http://s3.local/bucket/key", strings.NewReader("payload"))
+	r.Header.Del("Content-Length")
+	canonical, err := canonicalRequest(r, []string{"content-length", "host"}, unsignedPay, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(canonical, "content-length:7\n") {
+		t.Fatalf("canonical request missing Content-Length fallback:\n%s", canonical)
+	}
+}
+
+func TestCanonicalRequestRejectsOtherMissingHeaders(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "http://s3.local/bucket/key", strings.NewReader("payload"))
+	if _, err := canonicalRequest(r, []string{"host", "x-amz-copy-source"}, unsignedPay, false); code(err) != CodeAccessDenied {
+		t.Fatalf("missing x-amz-copy-source = %v, want AccessDenied", err)
 	}
 }
