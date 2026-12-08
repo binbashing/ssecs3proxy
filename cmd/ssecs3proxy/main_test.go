@@ -52,6 +52,68 @@ func TestRunSelfSignedListenerFailure(t *testing.T) {
 	}
 }
 
+func TestListenerTLSIsPerServer(t *testing.T) {
+	certificate, err := newSelfSignedCertificate(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3TLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+	s3Listener, err := newListener("127.0.0.1:0", serverTLSConfig(0, s3TLS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminListener, err := newListener("127.0.0.1:0", serverTLSConfig(1, s3TLS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3Server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = s3Server.Serve(s3Listener) }()
+	adminServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = adminServer.Serve(adminListener) }()
+	t.Cleanup(func() { _ = s3Server.Close(); _ = adminServer.Close() })
+
+	parsedCertificate, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(parsedCertificate)
+	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12,
+	}}}
+	s3Response, err := tlsClient.Get("https://" + s3Listener.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3Response.Body.Close()
+	if s3Response.StatusCode != http.StatusNoContent {
+		t.Fatalf("S3 TLS status = %d", s3Response.StatusCode)
+	}
+
+	response, err := http.Get("http://" + adminListener.Addr().String() + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("admin HTTP status = %d", response.StatusCode)
+	}
+	httpsAttempt := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, //nolint:gosec // Expected TLS rejection test.
+	}}}
+	if _, err := httpsAttempt.Get("https://" + adminListener.Addr().String() + "/readyz"); err == nil {
+		t.Fatal("admin listener unexpectedly accepted HTTPS")
+	}
+}
+
 func TestNewListenerTLS(t *testing.T) {
 	certificateServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

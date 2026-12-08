@@ -45,7 +45,7 @@ the proxy alone cannot prevent direct access from a client that knows the backen
 |---|---|---|
 | `SSECS3PROXY_LISTEN_ADDR` | `:8080` | S3 listener |
 | `SSECS3PROXY_ADMIN_ADDR` | `:9090` | Health/readiness/metrics listener |
-| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary), `true` (Docker image) | Generate an ephemeral self-signed certificate |
+| `SSECS3PROXY_TLS_SELF_SIGNED` | `false` (binary and Docker image) | Generate an ephemeral self-signed certificate for the S3 listener |
 | `SSECS3PROXY_TLS_CERT_FILE` | – | PEM certificate; set with `TLS_KEY_FILE` |
 | `SSECS3PROXY_TLS_KEY_FILE` | – | PEM private key paired with `TLS_CERT_FILE` |
 | `SSECS3PROXY_UPSTREAM_ENDPOINT` | – | Upstream S3 endpoint, for example `http://garage:3900` |
@@ -66,7 +66,7 @@ Secrets and keys are never logged.
 Clients point an ordinary S3 client at the proxy and use the same upstream credentials they would use
 against Garage/MinIO. Do not configure client-side SSE-C options.
 
-For the image's default self-signed certificate:
+For a deployment with `SSECS3PROXY_TLS_SELF_SIGNED=true`:
 
 ```sh
 aws --no-verify-ssl --endpoint-url https://localhost:8080 \
@@ -110,8 +110,19 @@ docker compose up --build
 ```
 
 `docker-compose.yml` assumes local MinIO test credentials. Replace all example credentials and
-values for production. The image serves HTTPS on both ports by default. Set
-`SSECS3PROXY_TLS_SELF_SIGNED=false` when supplying trusted certificate files.
+values for production. The image serves HTTP by default. Set `SSECS3PROXY_TLS_SELF_SIGNED=true` to enable an ephemeral TLS
+certificate on the S3 port. The admin port remains plain HTTP for cluster-local probes and
+Prometheus scraping. Explicit `SSECS3PROXY_TLS_CERT_FILE` / `SSECS3PROXY_TLS_KEY_FILE` take
+precedence over the self-signed flag. For local testing with self-signed TLS, use:
+
+```sh
+curl -k https://localhost:8080/
+curl http://localhost:9090/readyz
+```
+
+The generated certificate is created at process start and is valid for one year, so long-lived
+non-container deployments should recycle the process periodically to renew it. To use trusted
+certificate files instead, set `SSECS3PROXY_TLS_CERT_FILE` and `SSECS3PROXY_TLS_KEY_FILE`.
 
 ## Kubernetes
 
@@ -133,8 +144,8 @@ spec:
             - {name: SSECS3PROXY_UPSTREAM_ENDPOINT, value: "http://garage.garage:3900"}
             - {name: SSECS3PROXY_UPSTREAM_REGION, value: garage}
           envFrom: [{secretRef: {name: ssecs3proxy-secrets}}]
-          livenessProbe: {httpGet: {path: /healthz, port: admin}}
-          readinessProbe: {httpGet: {path: /readyz, port: admin}}
+          livenessProbe: {httpGet: {path: /healthz, port: admin, scheme: HTTP}}
+          readinessProbe: {httpGet: {path: /readyz, port: admin, scheme: HTTP}}
 ---
 apiVersion: v1
 kind: Service

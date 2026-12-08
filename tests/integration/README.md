@@ -56,3 +56,5 @@ The suite covers:
 - Client-supplied SSE-C rejection
 - Direct Garage versus proxy SSE-C parity using the same credentials
 - Same-key cross-bucket copy
+- Batch and single-object deletion
+- Proxy readiness and metrics

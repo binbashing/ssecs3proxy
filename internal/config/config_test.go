@@ -1,7 +1,15 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
+	"math/big"
+	"os"
 	"strings"
 	"testing"
 )
@@ -57,7 +65,7 @@ func TestKeyNotLeakedInError(t *testing.T) {
 	}
 }
 
-func TestKeyFileAndLogOptions(t *testing.T) {
+func TestLogAndNetworkOptions(t *testing.T) {
 	m := base()
 	m["SSECS3PROXY_LOG_FORMAT"] = "text"
 	m["SSECS3PROXY_LOG_LEVEL"] = "debug"
@@ -72,7 +80,7 @@ func TestKeyFileAndLogOptions(t *testing.T) {
 	}
 }
 
-func TestKeyFileErrors(t *testing.T) {
+func TestSSECKeyErrors(t *testing.T) {
 	m := base()
 	delete(m, "SSECS3PROXY_SSEC_KEY_BASE64")
 	if _, err := LoadFrom(env(m)); err == nil {
@@ -123,7 +131,7 @@ func TestTLSCertificateConfiguration(t *testing.T) {
 	selfSigned["SSECS3PROXY_TLS_CERT_FILE"] = "/tmp/server.crt"
 	selfSigned["SSECS3PROXY_TLS_KEY_FILE"] = "/tmp/server.key"
 	if _, err := LoadFrom(env(selfSigned)); err == nil {
-		t.Fatal("expected self-signed and file-based TLS to be mutually exclusive")
+		t.Fatal("expected invalid explicit TLS files to fail")
 	}
 
 	invalidValue := base()
@@ -131,4 +139,43 @@ func TestTLSCertificateConfiguration(t *testing.T) {
 	if _, err := LoadFrom(env(invalidValue)); err == nil {
 		t.Fatal("expected invalid TLS_SELF_SIGNED boolean to fail")
 	}
+
+	certPath, keyPath := writeTLSFiles(t)
+	explicit := base()
+	explicit["SSECS3PROXY_TLS_SELF_SIGNED"] = "true"
+	explicit["SSECS3PROXY_TLS_CERT_FILE"] = certPath
+	explicit["SSECS3PROXY_TLS_KEY_FILE"] = keyPath
+	cfg, err = LoadFrom(env(explicit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TLSCertificate == nil || cfg.TLSSelfSigned {
+		t.Fatal("explicit TLS certificate did not override self-signed mode")
+	}
+}
+
+func writeTLSFiles(t *testing.T) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := dir+"/server.crt", dir+"/server.key"
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
 }
