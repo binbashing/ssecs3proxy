@@ -76,7 +76,6 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		UpstreamRegion:          get("UPSTREAM_REGION", "us-east-1"),
 		UpstreamAccessKeyID:     get("UPSTREAM_ACCESS_KEY_ID", ""),
 		UpstreamSecretAccessKey: get("UPSTREAM_SECRET_ACCESS_KEY", ""),
-		EnableMetrics:           strings.EqualFold(get("ENABLE_METRICS", "true"), "true"),
 	}
 
 	var errs []error
@@ -84,6 +83,11 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		errs = append(errs, fmt.Errorf("invalid SSECS3PROXY_TLS_SELF_SIGNED: %w", err))
 	} else {
 		c.TLSSelfSigned = selfSigned
+	}
+	if metrics, parseErr := strconv.ParseBool(get("ENABLE_METRICS", "true")); parseErr != nil {
+		errs = append(errs, fmt.Errorf("invalid SSECS3PROXY_ENABLE_METRICS: %w", parseErr))
+	} else {
+		c.EnableMetrics = metrics
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		errs = append(errs, errors.New("SSECS3PROXY_TLS_CERT_FILE and SSECS3PROXY_TLS_KEY_FILE must be set together"))

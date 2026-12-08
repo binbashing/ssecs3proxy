@@ -97,6 +97,11 @@ func TestSSECKeyErrors(t *testing.T) {
 	if _, err := LoadFrom(env(m)); err == nil {
 		t.Fatal("expected log errors")
 	}
+	m = base()
+	m["SSECS3PROXY_ENABLE_METRICS"] = "enabled"
+	if _, err := LoadFrom(env(m)); err == nil {
+		t.Fatal("expected invalid ENABLE_METRICS boolean to fail")
+	}
 }
 
 func TestTLSCertificateConfiguration(t *testing.T) {
