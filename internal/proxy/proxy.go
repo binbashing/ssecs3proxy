@@ -148,12 +148,6 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 	bucket, key := s3op.SplitBucketKey(r.Host, r.URL.Path, p.cfg.VirtualHostDomains)
 	info.op = s3op.Classify(r.Method, bucket, key, r.URL.Query(), r.Header)
 
-	if hasSSECInputs(r.Header, r.URL.Query()) {
-		writeError(w, r, http.StatusBadRequest, "InvalidRequest",
-			"client-supplied SSE-C headers are not allowed")
-		return
-	}
-
 	res, err := p.verifier.Verify(r)
 	if err != nil {
 		var se *sigv4.Error

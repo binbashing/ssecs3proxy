@@ -608,16 +608,7 @@ func TestClientCopySourceSSECRejected(t *testing.T) {
 	bucket := createBucket(t)
 	putBytes(t, bucket, "source.txt", []byte("source"))
 	customerMD5 := md5.Sum(_customerKey)
-	cfg := &config.Config{
-		UpstreamEndpoint: mustURL(t, _garageEndpoint), UpstreamRegion: _garageRegion,
-		UpstreamAccessKeyID: _garageAccessKey, UpstreamSecretAccessKey: _garageSecretKey,
-		Key: _customerKey, KeyBase64: _customerKeyBase64,
-		KeyMD5: base64.StdEncoding.EncodeToString(customerMD5[:]),
-	}
-	enforceServer := httptest.NewServer(proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
-	defer enforceServer.Close()
-	enforceClient := newS3Client(enforceServer.URL, _garageAccessKey, _garageSecretKey, _garageRegion)
-	_, err := enforceClient.CopyObject(context.Background(), &s3.CopyObjectInput{
+	_, err := _proxyClient.CopyObject(context.Background(), &s3.CopyObjectInput{
 		Bucket: aws.String(bucket), Key: aws.String("copy.txt"), CopySource: aws.String(bucket + "/source.txt"),
 		CopySourceSSECustomerAlgorithm: aws.String("AES256"),
 		CopySourceSSECustomerKey:       aws.String(_customerKeyBase64),
@@ -627,13 +618,6 @@ func TestClientCopySourceSSECRejected(t *testing.T) {
 	var apiErr smithy.APIError
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, "InvalidRequest", apiErr.ErrorCode())
-}
-
-func mustURL(t *testing.T, raw string) *url.URL {
-	t.Helper()
-	u, err := url.Parse(raw)
-	require.NoError(t, err)
-	return u
 }
 
 func TestAdminEndpoints(t *testing.T) {

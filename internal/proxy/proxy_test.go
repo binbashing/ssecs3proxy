@@ -208,13 +208,35 @@ func TestClientSSECRejected(t *testing.T) {
 
 func TestPresignedSSECQueryRejected(t *testing.T) {
 	px, got, _ := setup(t)
-	resp, err := http.Get(px.URL + "/b/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Server-Side-Encryption-Customer-Key=secret")
+	unsigned, err := http.Get(px.URL + "/b/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Server-Side-Encryption-Customer-Key=secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsigned.Body.Close()
+	if unsigned.StatusCode != http.StatusForbidden || got.method != "" {
+		t.Fatalf("unsigned SSE-C query status = %d", unsigned.StatusCode)
+	}
+
+	request, err := http.NewRequest(http.MethodGet, px.URL+"/b/k?X-Amz-Server-Side-Encryption-Customer-Key=secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := request.URL.Query()
+	query.Set("X-Amz-Expires", "60")
+	request.URL.RawQuery = query.Encode()
+	signer := v4.NewSigner()
+	presignedURL, _, err := signer.PresignHTTP(context.Background(), _goodCredentials, request, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(presignedURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest || got.method != "" {
-		t.Fatalf("expected presigned SSE-C query rejection, got %d", resp.StatusCode)
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected presigned SSE-C query rejection, got %d: %s", resp.StatusCode, body)
 	}
 }
 
@@ -358,11 +380,15 @@ func TestVirtualHostedAndPresigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, _, err := s.PresignHTTP(context.Background(), _goodCredentials, preq, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now())
+	query := preq.URL.Query()
+	query.Set("X-Amz-Expires", "60")
+	preq.URL.RawQuery = query.Encode()
+	signer := v4.NewSigner(func(options *v4.SignerOptions) { options.DisableURIPathEscaping = true })
+	presignedURL, _, err := signer.PresignHTTP(context.Background(), _goodCredentials, preq, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err = http.Get(u)
+	resp, err = http.Get(presignedURL)
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("presigned failed: %v %v", err, resp)
 	}
