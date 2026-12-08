@@ -1,0 +1,38 @@
+services:
+  rgw:
+    image: quay.io/ceph/ceph:v20.2.4
+    entrypoint: ["/bin/sh", "/usr/local/bin/rgw-entrypoint.sh"]
+    environment:
+      RGW_ACCESS_KEY: GK0123456789abcdef01234567
+      RGW_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - ./ceph.conf:/etc/ceph/ceph.conf:ro
+      - ./rgw-entrypoint.sh:/usr/local/bin/rgw-entrypoint.sh:ro
+      - rgw-dbstore:/var/lib/ceph/radosgw/dbstore
+
+  proxy:
+    build:
+      context: ../..
+    depends_on:
+      - rgw
+    environment:
+      SSECS3PROXY_UPSTREAM_ENDPOINT: http://rgw:8000
+      SSECS3PROXY_UPSTREAM_REGION: us-east-1
+      SSECS3PROXY_UPSTREAM_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      SSECS3PROXY_UPSTREAM_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      SSECS3PROXY_SSEC_KEY_BASE64: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+
+  s3tests:
+    build:
+      context: .
+    entrypoint: ["/bin/sleep", "infinity"]
+    environment:
+      S3TEST_CONF: /tests/s3tests.conf
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    volumes:
+      - ./s3tests.conf:/tests/s3tests.conf:ro
+      - ./allowlist.txt:/tests/allowlist.txt:ro
+
+volumes:
+  rgw-dbstore:

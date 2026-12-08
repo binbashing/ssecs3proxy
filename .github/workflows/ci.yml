@@ -48,3 +48,10 @@ jobs:
           test -z "$(gofmt -l *.go)"
           test -z "$(go run golang.org/x/tools/cmd/goimports@v0.51.0 -d *.go)"
           go test -v -race -tags=integration ./...
+
+  s3-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Ceph s3-tests conformance suite
+        run: ./tests/s3tests/run.sh
