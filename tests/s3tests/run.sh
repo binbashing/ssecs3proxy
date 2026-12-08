@@ -77,7 +77,7 @@ try:
 except ClientError as exc:
     code = exc.response.get("Error", {}).get("Code")
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    if code != "InvalidRequest" or status != 400:
+    if code not in ("InvalidArgument", "InvalidRequest") or status != 400:
         raise
 customer_key = base64.b64decode("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 response = rgw.get_object(Bucket=bucket, Key=key, SSECustomerAlgorithm="AES256", SSECustomerKey=customer_key)
