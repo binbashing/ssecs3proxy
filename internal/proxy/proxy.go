@@ -32,6 +32,11 @@ const (
 	hCopyKeyMD5 = "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key-Md5"
 )
 
+var _prohibitedSSECHeaders = map[string]bool{
+	strings.ToLower(hAlgo): true, strings.ToLower(hKey): true, strings.ToLower(hKeyMD5): true,
+	strings.ToLower(hCopyAlgo): true, strings.ToLower(hCopyKey): true, strings.ToLower(hCopyKeyMD5): true,
+}
+
 type ctxKey struct{}
 
 type reqInfo struct {
@@ -58,11 +63,6 @@ type Proxy struct {
 
 // New builds a Proxy. transport may be nil for a default transport.
 func New(cfg *config.Config, log *slog.Logger, transport http.RoundTripper) *Proxy {
-	if transport == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DisableCompression = true
-		transport = t
-	}
 	p := &Proxy{
 		cfg: cfg, log: log,
 		verifier: &sigv4.Verifier{AccessKeyID: cfg.UpstreamAccessKeyID, SecretAccessKey: cfg.UpstreamSecretAccessKey},
@@ -172,12 +172,8 @@ func (p *Proxy) handle(w *statusWriter, r *http.Request, info *reqInfo) {
 }
 
 func hasSSECHeaders(header http.Header) bool {
-	prohibited := map[string]bool{
-		strings.ToLower(hAlgo): true, strings.ToLower(hKey): true, strings.ToLower(hKeyMD5): true,
-		strings.ToLower(hCopyAlgo): true, strings.ToLower(hCopyKey): true, strings.ToLower(hCopyKeyMD5): true,
-	}
 	for name := range header {
-		if prohibited[strings.ToLower(name)] {
+		if _prohibitedSSECHeaders[strings.ToLower(name)] {
 			return true
 		}
 	}

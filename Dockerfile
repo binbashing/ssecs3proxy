@@ -11,7 +11,6 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/ssecs3proxy /ssecs3proxy
-ENV SSECS3PROXY_TLS_SELF_SIGNED=true
 EXPOSE 8080 9090
 USER nonroot:nonroot
 ENTRYPOINT ["/ssecs3proxy"]

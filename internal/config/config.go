@@ -20,10 +20,12 @@ type Config struct {
 	ListenAddr string
 	// AdminAddr is the address for health, readiness, and metrics endpoints.
 	AdminAddr string
-	// TLSCertFile is the PEM certificate used for both listeners when TLS is enabled.
+	// TLSCertFile is the PEM certificate used for the S3 listener when TLS is enabled.
 	TLSCertFile string
 	// TLSKeyFile is the PEM private key paired with TLSCertFile.
 	TLSKeyFile string
+	// TLSCertificate is the validated certificate/key pair loaded from TLSCertFile and TLSKeyFile.
+	TLSCertificate *tls.Certificate
 	// TLSSelfSigned enables a generated, process-local certificate when cert files are absent.
 	TLSSelfSigned bool
 	// LogLevel is the minimum level written to the configured logger.
@@ -85,11 +87,12 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		errs = append(errs, errors.New("SSECS3PROXY_TLS_CERT_FILE and SSECS3PROXY_TLS_KEY_FILE must be set together"))
-	} else if c.TLSSelfSigned && c.TLSCertFile != "" {
-		errs = append(errs, errors.New("SSECS3PROXY_TLS_SELF_SIGNED cannot be combined with TLS certificate files"))
 	} else if c.TLSCertFile != "" {
-		if _, err := tls.LoadX509KeyPair(c.TLSCertFile, c.TLSKeyFile); err != nil {
+		if certificate, err := tls.LoadX509KeyPair(c.TLSCertFile, c.TLSKeyFile); err != nil {
 			errs = append(errs, fmt.Errorf("loading TLS certificate pair: %w", err))
+		} else {
+			c.TLSCertificate = &certificate
+			c.TLSSelfSigned = false
 		}
 	}
 	if err := c.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {

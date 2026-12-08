@@ -321,23 +321,6 @@ func directGetWithKey(t *testing.T, bucket, key string) []byte {
 	return b
 }
 
-func directGetWithCustomerKey(t *testing.T, bucket, key, keyBase64 string) []byte {
-	t.Helper()
-	decoded, err := base64.StdEncoding.DecodeString(keyBase64)
-	require.NoError(t, err)
-	out, err := _garageDirect.GetObject(context.Background(), &s3.GetObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String(key),
-		SSECustomerAlgorithm: aws.String("AES256"),
-		SSECustomerKey:       aws.String(keyBase64),
-		SSECustomerKeyMD5:    aws.String(base64.StdEncoding.EncodeToString(mustMD5(decoded))),
-	})
-	require.NoError(t, err)
-	defer out.Body.Close()
-	body, err := io.ReadAll(out.Body)
-	require.NoError(t, err)
-	return body
-}
-
 func TestPutHeadGetListAndEncryption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -620,9 +603,10 @@ func mustMD5(key []byte) []byte {
 	return sum[:]
 }
 
-func TestExistingSSECEnforce(t *testing.T) {
+func TestClientCopySourceSSECRejected(t *testing.T) {
 	t.Parallel()
 	bucket := createBucket(t)
+	putBytes(t, bucket, "source.txt", []byte("source"))
 	customerMD5 := md5.Sum(_customerKey)
 	cfg := &config.Config{
 		UpstreamEndpoint: mustURL(t, _garageEndpoint), UpstreamRegion: _garageRegion,
@@ -633,15 +617,16 @@ func TestExistingSSECEnforce(t *testing.T) {
 	enforceServer := httptest.NewServer(proxy.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))
 	defer enforceServer.Close()
 	enforceClient := newS3Client(enforceServer.URL, _garageAccessKey, _garageSecretKey, _garageRegion)
-	_, err := enforceClient.PutObject(context.Background(), &s3.PutObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String("enforce.txt"), Body: bytes.NewReader([]byte("blocked")),
-		SSECustomerAlgorithm: aws.String("AES256"), SSECustomerKey: aws.String(_customerKeyBase64),
-		SSECustomerKeyMD5: aws.String(base64.StdEncoding.EncodeToString(customerMD5[:])),
+	_, err := enforceClient.CopyObject(context.Background(), &s3.CopyObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("copy.txt"), CopySource: aws.String(bucket + "/source.txt"),
+		CopySourceSSECustomerAlgorithm: aws.String("AES256"),
+		CopySourceSSECustomerKey:       aws.String(_customerKeyBase64),
+		CopySourceSSECustomerKeyMD5:    aws.String(base64.StdEncoding.EncodeToString(customerMD5[:])),
 	})
 	require.Error(t, err)
 	var apiErr smithy.APIError
 	require.ErrorAs(t, err, &apiErr)
-	require.Contains(t, apiErr.Error(), "InvalidRequest")
+	require.Equal(t, "InvalidRequest", apiErr.ErrorCode())
 }
 
 func mustURL(t *testing.T, raw string) *url.URL {

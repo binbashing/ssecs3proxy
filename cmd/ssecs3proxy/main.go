@@ -41,20 +41,15 @@ func run() int {
 
 	var tlsConfig *tls.Config
 	switch {
+	case cfg.TLSCertificate != nil:
+		tlsConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{*cfg.TLSCertificate},
+		}
 	case cfg.TLSSelfSigned:
 		certificate, certErr := newSelfSignedCertificate(time.Now())
 		if certErr != nil {
 			log.Error("TLS certificate generation failed", "error", certErr)
-			return 1
-		}
-		tlsConfig = &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{certificate},
-		}
-	case cfg.TLSCertFile != "":
-		certificate, certErr := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-		if certErr != nil {
-			log.Error("TLS certificate load failed", "error", certErr)
 			return 1
 		}
 		tlsConfig = &tls.Config{
@@ -85,8 +80,12 @@ func run() int {
 	}
 
 	listeners := make([]net.Listener, 0, len(servers))
-	for _, s := range servers {
-		ln, listenErr := newListener(s.Addr, tlsConfig)
+	for i, s := range servers {
+		listenerTLS := (*tls.Config)(nil)
+		if i == 0 {
+			listenerTLS = tlsConfig
+		}
+		ln, listenErr := newListener(s.Addr, listenerTLS)
 		if listenErr != nil {
 			log.Error("listener failed", "addr", s.Addr, "error", listenErr)
 			for _, opened := range listeners {

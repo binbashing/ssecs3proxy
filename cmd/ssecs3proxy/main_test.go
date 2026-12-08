@@ -52,6 +52,27 @@ func TestRunSelfSignedListenerFailure(t *testing.T) {
 	}
 }
 
+func TestListenerTLSIsPerServer(t *testing.T) {
+	plainListener, err := newListener("127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = server.Serve(plainListener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	response, err := http.Get("http://" + plainListener.Addr().String() + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("plain listener status = %d", response.StatusCode)
+	}
+}
+
 func TestNewListenerTLS(t *testing.T) {
 	certificateServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

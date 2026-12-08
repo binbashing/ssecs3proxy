@@ -79,10 +79,6 @@ func (o Operation) Path() string {
 	return "/" + o.Bucket + "/" + o.Key
 }
 
-// _objectSubresources are query parameters that turn an object request into a
-// metadata operation that must not carry SSE-C headers.
-var _objectSubresources = []string{"acl", "tagging", "retention", "legal-hold", "torrent", "restore", "select"}
-
 // SplitBucketKey extracts bucket and key from the request host and decoded
 // path. virtualHostDomains lists base domains for virtual-hosted-style
 // addressing (e.g. "s3.example.com").
@@ -91,14 +87,40 @@ func SplitBucketKey(host, path string, virtualHostDomains []string) (bucket, key
 	if i := strings.LastIndex(h, ":"); i >= 0 && !strings.HasSuffix(h, "]") {
 		h = h[:i]
 	}
-	for _, d := range virtualHostDomains {
-		if strings.HasSuffix(h, "."+d) && len(h) > len(d)+1 {
-			return strings.TrimSuffix(h, "."+d), strings.TrimPrefix(path, "/")
+	for _, domain := range virtualHostDomains {
+		if strings.HasSuffix(h, "."+domain) && len(h) > len(domain)+1 {
+			return strings.TrimSuffix(h, "."+domain), strings.TrimPrefix(path, "/")
 		}
 	}
 	p := strings.TrimPrefix(path, "/")
 	bucket, key, _ = strings.Cut(p, "/")
 	return bucket, key
+}
+
+var objectSubresourceMethods = map[string]map[string]bool{
+	"acl":        {http.MethodGet: true, http.MethodPut: true},
+	"tagging":    {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"retention":  {http.MethodGet: true, http.MethodPut: true},
+	"legal-hold": {http.MethodGet: true, http.MethodPut: true},
+	"torrent":    {http.MethodGet: true},
+	"restore":    {http.MethodPost: true},
+	"select":     {http.MethodPost: true},
+}
+
+var bucketSubresourceMethods = map[string]map[string]bool{
+	"acl":          {http.MethodGet: true, http.MethodPut: true},
+	"location":     {http.MethodGet: true},
+	"versioning":   {http.MethodGet: true, http.MethodPut: true},
+	"tagging":      {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"policy":       {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"cors":         {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"lifecycle":    {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"versions":     {http.MethodGet: true},
+	"encryption":   {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"website":      {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
+	"object-lock":  {http.MethodGet: true, http.MethodPut: true},
+	"notification": {http.MethodGet: true, http.MethodPut: true},
+	"logging":      {http.MethodGet: true, http.MethodPut: true},
 }
 
 // Classify determines the operation for a request. hdr is used only to
@@ -115,6 +137,14 @@ func Classify(method, bucket, key string, q url.Values, hdr http.Header) Operati
 	}
 
 	if key == "" {
+		if hasPresentSubresource(q, bucketSubresourceMethods) && !hasAllowedSubresource(method, q, bucketSubresourceMethods) {
+			return op
+		}
+		if (has("delete") && method != http.MethodPost) ||
+			(has("uploads") && method != http.MethodGet) ||
+			(has("list-type") && method != http.MethodGet) {
+			return op
+		}
 		switch {
 		case method == http.MethodPost && has("delete"):
 			op.Name = DeleteObjects
@@ -183,35 +213,18 @@ func Classify(method, bucket, key string, q url.Values, hdr http.Header) Operati
 	return op
 }
 
-var objectSubresourceMethods = map[string]map[string]bool{
-	"acl":        {http.MethodGet: true, http.MethodPut: true},
-	"tagging":    {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"retention":  {http.MethodGet: true, http.MethodPut: true},
-	"legal-hold": {http.MethodGet: true, http.MethodPut: true},
-	"torrent":    {http.MethodGet: true},
-	"restore":    {http.MethodPost: true},
-	"select":     {http.MethodPost: true},
-}
-
-var bucketSubresourceMethods = map[string]map[string]bool{
-	"acl":          {http.MethodGet: true, http.MethodPut: true},
-	"location":     {http.MethodGet: true},
-	"versioning":   {http.MethodGet: true, http.MethodPut: true},
-	"tagging":      {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"policy":       {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"cors":         {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"lifecycle":    {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"versions":     {http.MethodGet: true},
-	"encryption":   {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"website":      {http.MethodGet: true, http.MethodPut: true, http.MethodDelete: true},
-	"object-lock":  {http.MethodGet: true, http.MethodPut: true},
-	"notification": {http.MethodGet: true, http.MethodPut: true},
-	"logging":      {http.MethodGet: true, http.MethodPut: true},
-}
-
 func hasAllowedSubresource(method string, query url.Values, allowed map[string]map[string]bool) bool {
 	for subresource, methods := range allowed {
 		if _, present := query[subresource]; present && methods[method] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPresentSubresource(query url.Values, allowed map[string]map[string]bool) bool {
+	for subresource := range allowed {
+		if _, present := query[subresource]; present {
 			return true
 		}
 	}
