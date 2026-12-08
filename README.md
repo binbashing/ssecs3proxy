@@ -191,7 +191,8 @@ go test -v -race -tags=integration ./...
 ## Ceph s3-tests
 
 The isolated Ceph conformance harness starts Ceph RGW v20.2.4 with the DBStore backend and runs the
-allowlisted archived `s3-tests` subset through both RGW and `ssecs3proxy`:
+allowlisted archived `s3-tests` subset through `ssecs3proxy` in front of RGW. Set `DISCOVER_RGW=1`
+to run the allowlist directly against RGW:
 
 ```sh
 ./tests/s3tests/run.sh
