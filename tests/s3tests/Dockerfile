@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ARG S3_TESTS_COMMIT=5b39871
 
