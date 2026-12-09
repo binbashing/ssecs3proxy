@@ -1,6 +1,6 @@
 services:
   rgw:
-    image: quay.io/ceph/ceph:v20.2.4
+    image: quay.io/ceph/ceph:v21
     entrypoint: ["/bin/sh", "/usr/local/bin/rgw-entrypoint.sh"]
     environment:
       RGW_ACCESS_KEY: GK0123456789abcdef01234567

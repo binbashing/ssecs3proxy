@@ -2,12 +2,12 @@
 
 This directory runs a curated subset of the archived Ceph standalone `s3-tests`
 checkout, pinned to commit `5b39871`, against `ssecs3proxy` in front of standalone
-Ceph RGW `quay.io/ceph/ceph:v20.2.4` using the DBStore backend.
+Ceph RGW `quay.io/ceph/ceph:v21` (Ceph v21 / Umbrella) using the DBStore backend.
 
 ## Prerequisites
 
 - Docker with Compose v2
-- POSIX shell
+- An `x86-64-v3`-capable CPU (or an `arm64` host/runtime with the matching Ceph image architecture)
 - Network access to pull the Ceph, Python, and GitHub sources
 
 ## Run
