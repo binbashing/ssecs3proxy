@@ -9,4 +9,6 @@ if ! radosgw-admin --no-mon-config -c /etc/ceph/ceph.conf user info --uid=testus
     --access-key="$RGW_ACCESS_KEY" --secret-key="$RGW_SECRET_KEY"
 fi
 
+radosgw --version
+
 exec radosgw -f --no-mon-config -c /etc/ceph/ceph.conf -n client.rgw

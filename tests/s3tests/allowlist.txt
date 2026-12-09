@@ -1,4 +1,4 @@
-# Exact nodes verified directly against Ceph v20.2.4 dbstore RGW.
+# Exact nodes verified directly against Ceph v21 Umbrella dbstore RGW.
 # Additions must first pass DISCOVER_RGW=1 and then the normal proxy run.
 # Multi-user, IAM/STS, unsupported dbstore features, client SSE-C, and
 # plaintext-MD5 ETag assertions are intentionally out of scope.
@@ -43,6 +43,7 @@ s3tests/functional/test_s3.py::test_object_copy_bucket_not_found
 s3tests/functional/test_s3.py::test_object_copy_key_not_found
 s3tests/functional/test_s3.py::test_abort_multipart_upload
 s3tests/functional/test_s3.py::test_abort_multipart_upload_not_found
+s3tests/functional/test_s3.py::test_multipart_upload_empty
 
 # Additional native dbstore coverage discovered separately
 s3tests/functional/test_s3.py::test_bucket_listv2_encoding_basic
@@ -67,10 +68,7 @@ s3tests/functional/test_s3.py::test_put_object_ifmatch_good
 s3tests/functional/test_s3.py::test_put_object_ifnonmatch_good
 s3tests/functional/test_s3.py::test_bucket_get_location
 
-# Positive range/copy/multipart cases below are currently excluded:
+# Remaining positive range/copy/multipart cases are excluded on Ceph v21:
 # - Range happy paths fail DBStore content/response semantics.
 # - Copy happy paths fail DBStore object visibility after copy.
 # - Multipart small/copy cases fail DBStore multipart completion or size expectations.
-# - test_multipart_upload_empty passes directly on RGW, but with SSE-C injected
-#   through the proxy RGW DBStore returns HTTP 400 InvalidArgument rather than
-#   the direct/expected MalformedXML response. It remains excluded pending DBStore parity.
