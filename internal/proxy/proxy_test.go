@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"io"
@@ -603,5 +604,39 @@ func TestNormalizeMetadataHeaderNamesMergesMixedCasings(t *testing.T) {
 	}
 	if _, ok := header["X-Amz-Meta-Tag"]; ok {
 		t.Errorf("title-cased metadata key remains: %v", header)
+	}
+}
+
+func TestRequestLoggingIncludesPayloadMode(t *testing.T) {
+	var logs bytes.Buffer
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})
+	p := New(&config.Config{
+		UpstreamEndpoint:        &url.URL{Scheme: "http", Host: "upstream.invalid"},
+		UpstreamRegion:          "us-east-1",
+		UpstreamAccessKeyID:     "UPK",
+		UpstreamSecretAccessKey: "UPS",
+		KeyBase64:               base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		KeyMD5:                  "md5val",
+	}, slog.New(slog.NewTextHandler(&logs, nil)), transport)
+
+	request := httptest.NewRequest(http.MethodPut, "http://proxy/b/k", strings.NewReader("payload"))
+	request.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	signer := v4.NewSigner()
+	if err := signer.SignHTTP(context.Background(), _goodCredentials, request, "UNSIGNED-PAYLOAD", "s3", "us-east-1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	p.ServeHTTP(httptest.NewRecorder(), request)
+	output := logs.String()
+	for _, want := range []string{"msg=request", "method=PUT", "path=/b/k", "payload_mode=unsigned", "status=200", "ssec_injected=true"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("request log missing %q: %s", want, output)
+		}
 	}
 }

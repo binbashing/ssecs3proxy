@@ -64,6 +64,14 @@ the proxy alone cannot prevent direct access from a client that knows the backen
 The process fails fast on invalid configuration. The SSE-C key must decode to exactly 32 bytes.
 Secrets and keys are never logged.
 
+## Logging
+
+Logs are written to stdout in JSON format by default. Set `SSECS3PROXY_LOG_FORMAT=text` for
+human-readable text, or `SSECS3PROXY_LOG_LEVEL=debug` for debug-level diagnostics. Startup logs record
+listener addresses and the upstream endpoint/region; completed S3 requests include method, escaped
+path, operation, status, latency, payload mode, bucket/key, and SSE-C injection state. Payload modes
+are `unsigned`, `streaming`, `sha256`, or `none`; credentials, SSE-C keys, and their values are not logged.
+
 ## Client use
 
 Clients point an ordinary S3 client at the proxy and use the same upstream credentials they would use
