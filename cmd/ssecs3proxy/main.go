@@ -38,6 +38,15 @@ func run() int {
 		h = slog.NewTextHandler(os.Stdout, opts)
 	}
 	log := slog.New(h)
+	log.Info("proxy starting",
+		"listen_addr", cfg.ListenAddr,
+		"admin_addr", cfg.AdminAddr,
+		"upstream_endpoint", cfg.UpstreamEndpoint.String(),
+		"upstream_region", cfg.UpstreamRegion,
+		"tls_self_signed", cfg.TLSSelfSigned,
+		"tls_certificate", cfg.TLSCertificate != nil,
+		"log_format", cfg.LogFormat,
+	)
 
 	var tlsConfig *tls.Config
 	switch {
@@ -107,6 +116,7 @@ func run() int {
 		}(s, ln)
 	}
 	ready.Set(true)
+	log.Info("proxy ready", "listen_addr", cfg.ListenAddr, "admin_addr", cfg.AdminAddr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

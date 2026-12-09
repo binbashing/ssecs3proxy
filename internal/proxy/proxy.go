@@ -133,9 +133,25 @@ func (p *Proxy) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			level = slog.LevelDebug
 		}
+		payloadMode := "none"
+		if strings.HasPrefix(info.payloadHash, "STREAMING-") {
+			payloadMode = "streaming"
+		} else if info.payloadHash == "UNSIGNED-PAYLOAD" {
+			payloadMode = "unsigned"
+		} else if info.payloadHash != "" {
+			payloadMode = "sha256"
+		}
 		p.log.Log(r.Context(), level, "request",
-			"operation", info.op.Name, "bucket", info.op.Bucket, "key", info.op.Key,
-			"status", w.status, "latency_ms", dur.Milliseconds(), "ssec_injected", info.injected)
+			"method", r.Method,
+			"path", r.URL.EscapedPath(),
+			"operation", info.op.Name,
+			"bucket", info.op.Bucket,
+			"key", info.op.Key,
+			"status", w.status,
+			"latency_ms", dur.Milliseconds(),
+			"payload_mode", payloadMode,
+			"ssec_injected", info.injected,
+		)
 	}()
 	p.handle(w, r, info)
 }
